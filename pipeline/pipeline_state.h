@@ -73,7 +73,7 @@ typedef struct {
 } MEMWB;
 
 /* Top-level Pipeline State and Statistics Counters */
-typedef struct {
+typedef struct Pipeline {
     IFID if_id;
     IDEX id_ex;
     EXMEM ex_mem;

@@ -10,7 +10,9 @@ SRCS := \
     core/isa_registry.c \
     core/decoder.c \
     core/executor.c \
+    core/sim_engine.c \
     isa/rv32i_base.c \
+    isa/rv32m.c \
     isa/fp_helpers.c \
     isa/rv32f.c \
     isa/zicsr.c \

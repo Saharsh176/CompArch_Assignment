@@ -3,9 +3,11 @@
 #include <string.h>
 
 #include "cpu_state.h"
+#include "sim_engine.h"
 #include "memory.h"
 #include "isa_registry.h"
 #include "rv32i_base.h"
+#include "rv32m.h"
 #include "assembler.h"
 #include "cli_display.h"
 #include "pipeline_state.h"
@@ -110,6 +112,7 @@ int main(int argc, char **argv) {
 
     isa_registry_init();
     register_rv32i_base();
+    register_rv32m();
     register_zicsr();
     register_rv32f();
 
@@ -141,8 +144,8 @@ int main(int argc, char **argv) {
         forwarding_mode = hazard_forward;
     }
 
+    SimEngine engine;
     if (pipeline_mode) {
-        /* Run 5-stage pipeline simulator */
         Pipeline pipeline;
         pipeline_init(&pipeline, forwarding_mode);
         if (sample_pipeline) pipeline_enable_sample(&pipeline, hazard_enabled, raw_pipeline);
@@ -150,30 +153,27 @@ int main(int argc, char **argv) {
         if (legacy_pipeline)
             printf("running with 5-stage pipeline simulator (%s)...\n",
                    forwarding_mode ? "forwarding" : "stalling");
-        pipeline_run_batch(&pipeline, &cpu, &mem, max_cycles);
-
+        sim_engine_init_pipeline(&engine, &cpu, &mem, &pipeline);
+        if (batch_mode) {
+            /* The reference UI's batch loop stops at architectural halt. The
+               pipeline raises halt at retirement, after older work is complete. */
+            run_batch(&engine, max_cycles, trace);
+        } else {
+            run_repl(&engine);
+        }
         if (legacy_pipeline) {
             printf("\n--- Pipeline Execution Summary ---\n");
             printf("Total Cycles   : %llu\n", (unsigned long long)pipeline.cycles);
             printf("Instructions   : %llu\n", (unsigned long long)pipeline.retired);
             printf("Stalls         : %llu\n", (unsigned long long)pipeline.stalls);
             printf("Flushes        : %llu\n", (unsigned long long)pipeline.flushes);
-            if (pipeline.cycles > 0) {
-                printf("CPI            : %.3f\n", (double)pipeline.cycles / (pipeline.retired > 0 ? pipeline.retired : 1));
-            }
+            if (pipeline.cycles > 0)
+                printf("CPI            : %.3f\n", (double)pipeline.cycles / (pipeline.retired ? pipeline.retired : 1));
         }
-        cpu.cycle_count = pipeline.cycles;
-        printf("\n");
-        print_registers(&cpu);
-        print_status(&cpu);
-        if (!legacy_pipeline) pipeline_print_summary(&pipeline);
-        if (cpu.status == CPU_RUNNING) {
-            printf("  -> stopped: reached max cycle limit (%llu)\n", (unsigned long long)max_cycles);
-        }
-    } else if (batch_mode) {
-        run_batch(&cpu, &mem, max_cycles);
     } else {
-        run_repl(&cpu, &mem);
+        sim_engine_init_single(&engine, &cpu, &mem);
+        if (batch_mode) run_batch(&engine, max_cycles, 0);
+        else run_repl(&engine);
     }
 
     memory_free(&mem);

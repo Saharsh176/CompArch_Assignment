@@ -61,6 +61,19 @@ static uint32_t alu(const DecodedInstr *i, const InstructionHandler *h,
         return a + (uint32_t)i->imm;                 /* effective address */
 
     if (fmt == FMT_R) {
+        if (f7 == 0x01u) {
+            int32_t sa=(int32_t)a, sb=(int32_t)b;
+            switch (f3) {
+                case 0: return (uint32_t)((uint64_t)a*b);
+                case 1: return (uint32_t)(((int64_t)sa*sb)>>32);
+                case 2: return (uint32_t)(((int64_t)sa*(int64_t)(uint64_t)b)>>32);
+                case 3: return (uint32_t)(((uint64_t)a*b)>>32);
+                case 4: return b==0?UINT32_MAX:(a==0x80000000u&&b==UINT32_MAX?0x80000000u:(uint32_t)(sa/sb));
+                case 5: return b==0?UINT32_MAX:a/b;
+                case 6: return b==0?a:(a==0x80000000u&&b==UINT32_MAX?0:(uint32_t)(sa%sb));
+                case 7: return b==0?a:a%b;
+            }
+        }
         switch (f3) {
             case 0: return f7 == 0x20u ? a - b : a + b;
             case 1: return a << shamt;
