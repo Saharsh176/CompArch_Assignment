@@ -10,12 +10,9 @@ static int single_views(const SimEngine *e, PipelineStageView *v, int n) {
     v[0] = (PipelineStageView){"SC", e->cpu->pc, e->cpu->status != CPU_RUNNING};
     return 1;
 }
-static void single_stats(const SimEngine *e, char *buf, uint32_t n) {
-    snprintf(buf, n, "cycles          = %llu\n", (unsigned long long)e->cpu->cycle_count);
-}
 void sim_engine_init_single(SimEngine *e, CPUState *cpu, Memory *mem) {
     memset(e, 0, sizeof(*e)); e->name="single-cycle"; e->cpu=cpu; e->mem=mem;
-    e->step=single_step; e->stage_views=single_views; e->format_stats=single_stats;
+    e->step=single_step; e->stage_views=single_views; e->format_stats=0;
 }
 static void pipe_step(SimEngine *e) { Pipeline *p=(Pipeline *)e->impl; pipeline_cycle(p, e->cpu, e->mem); e->cpu->cycle_count=p->cycles; }
 static int pipe_views(const SimEngine *e, PipelineStageView *v, int n) {
@@ -39,6 +36,7 @@ static void pipe_stats(const SimEngine *e, char *buf, uint32_t n) {
           (unsigned long long)p->fwd_ex,(unsigned long long)p->fwd_mem,
           (unsigned long long)p->load_use_stalls);
     } else {
+        buf[0]=0; return;
         snprintf(buf,n,
           "cycles          = %llu\nretired         = %llu\nstalls          = %llu\nbranches        = %llu\nmispredicts     = %llu\njal             = %llu\njalr            = %llu\nredirects       = %llu\nsquashed        = %llu\n",
           (unsigned long long)p->cycles,(unsigned long long)p->retired,

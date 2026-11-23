@@ -2,6 +2,8 @@
 #include "isa_registry.h"
 #include "cpu_state.h"
 
+#include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,6 +127,40 @@ static int set_err(AsmError *err, int lineno, AsmStatus status, const char *fmt,
 /* forward-declared helper defined near the bottom; returns `status` so
  * call sites can `return set_err(...)` directly */
 
+/* Range / alignment validation so bad operands are rejected, not silently truncated. */
+static int check_imm(AsmError *err, int lineno, int32_t v, int32_t lo, int32_t hi,
+                     int align, const char *what) {
+    if (v < lo || v > hi)
+        return set_err(err, lineno, ASM_ERR_BAD_OPERAND,
+                       "%s %d out of range [%d, %d]", what, (int)v, (int)lo, (int)hi);
+    if (align > 1 && (v % align) != 0)
+        return set_err(err, lineno, ASM_ERR_BAD_OPERAND,
+                       "%s %d is not a multiple of %d (misaligned target)", what, (int)v, align);
+    return ASM_OK;
+}
+
+static int check_imm_token(AsmError *err, int lineno, const char *token,
+                           int32_t v, int32_t lo, int32_t hi,
+                           int align, const char *what) {
+    /* Keep the original literal's signed magnitude until range validation.
+       Otherwise 0xffffffff can wrap to -1 and masquerade as a valid addi. */
+    if (token && *token) {
+        char *endptr = NULL;
+        errno = 0;
+        long long raw = strtoll(token, &endptr, 0);
+        if (endptr && *endptr == '\0' && errno != ERANGE) {
+            if (raw < lo || raw > hi)
+                return set_err(err, lineno, ASM_ERR_BAD_OPERAND,
+                               "%s %lld out of range [%d, %d]", what, raw, (int)lo, (int)hi);
+            if (align > 1 && raw % align != 0)
+                return set_err(err, lineno, ASM_ERR_BAD_OPERAND,
+                               "%s %lld is not a multiple of %d (misaligned target)", what, raw, align);
+            return ASM_OK;
+        }
+    }
+    return check_imm(err, lineno, v, lo, hi, align, what);
+}
+
 /* Parses a decimal/hex literal or a symbol reference. If pc_relative is
  * non-zero and the token resolves to a symbol, the result is
  * (symbol_address - addr) -- used for branch/jal targets. */
@@ -133,9 +169,12 @@ static int parse_value(const char *token, SymbolTable *st, uint32_t addr,
     if (!token || token[0] == '\0') { *out = 0; return ASM_OK; }
 
     char *endptr;
-    long v = strtol(token, &endptr, 0); /* base 0: handles "0x..", "-5", "10" */
+    errno = 0;
+    long long v = strtoll(token, &endptr, 0); /* base 0: handles "0x..", "-5", "10" */
     if (*endptr == '\0') {
-        *out = (int32_t)v;
+        if (errno == ERANGE || v < (long long)INT32_MIN || v > (long long)UINT32_MAX)
+            return set_err(err, lineno, ASM_ERR_BAD_OPERAND, "numeric value '%s' does not fit in 32 bits", token);
+        *out = (int32_t)(uint32_t)(v < 0 ? (uint32_t)(int32_t)v : (uint32_t)v);
         return ASM_OK;
     }
 
@@ -172,6 +211,8 @@ static int parse_offset_paren(const char *token, SymbolTable *st, uint32_t addr,
     char *reg_part = trim(open + 1);
 
     int st_ok = parse_value(imm_part, st, addr, 0, imm_out, err, lineno);
+    if (st_ok != ASM_OK) return st_ok;
+    st_ok = check_imm_token(err, lineno, imm_part, *imm_out, -2048, 2047, 1, "offset");
     if (st_ok != ASM_OK) return st_ok;
     return parse_register(reg_part, reg_out, err, lineno);
 }
@@ -236,14 +277,19 @@ static int parse_fields(const InstructionHandler *h, char *operand_str, SymbolTa
             if (n != 3) return set_err(err, lineno, ASM_ERR_SYNTAX, "expected 'rd, rs1, imm'");
             if (parse_register(tok[0], &f->rd, err, lineno)  != ASM_OK) return ASM_ERR_BAD_OPERAND;
             if (parse_register(tok[1], &f->rs1, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
-            return parse_value(tok[2], st, addr, 0, &f->imm, err, lineno);
+            { int rc = parse_value(tok[2], st, addr, 0, &f->imm, err, lineno);
+              if (rc != ASM_OK) return rc;
+              if (h->format == FMT_I_SHAMT) return check_imm_token(err, lineno, tok[2], f->imm, 0, 31, 1, "shift amount");
+              return check_imm_token(err, lineno, tok[2], f->imm, -2048, 2047, 1, "immediate"); }
 
         case FMT_I_LOAD:
         case FMT_I_JALR:
             if (n != 2) return set_err(err, lineno, ASM_ERR_SYNTAX, "expected 'rd, offset(rs1)'");
             if (h->flags & IF_RD_FP) { int x=cpu_freg_index_from_name(tok[0]); if(x<0)return set_err(err,lineno,ASM_ERR_BAD_OPERAND,"invalid FP register '%s'",tok[0]); f->rd=(uint32_t)x; }
             else if (parse_register(tok[0], &f->rd, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
-            return parse_offset_paren(tok[1], st, addr, &f->imm, &f->rs1, err, lineno);
+            { int rc = parse_offset_paren(tok[1], st, addr, &f->imm, &f->rs1, err, lineno);
+              if (rc != ASM_OK) return rc;
+              return check_imm(err, lineno, f->imm, -2048, 2047, 1, "offset"); }
 
         case FMT_I_SYS:
             return ASM_OK; /* no operands */
@@ -252,23 +298,31 @@ static int parse_fields(const InstructionHandler *h, char *operand_str, SymbolTa
             if (n != 2) return set_err(err, lineno, ASM_ERR_SYNTAX, "expected 'rs2, offset(rs1)'");
             if (h->flags & IF_RS2_FP) { int x=cpu_freg_index_from_name(tok[0]); if(x<0)return set_err(err,lineno,ASM_ERR_BAD_OPERAND,"invalid FP register '%s'",tok[0]); f->rs2=(uint32_t)x; }
             else if (parse_register(tok[0], &f->rs2, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
-            return parse_offset_paren(tok[1], st, addr, &f->imm, &f->rs1, err, lineno);
+            { int rc = parse_offset_paren(tok[1], st, addr, &f->imm, &f->rs1, err, lineno);
+              if (rc != ASM_OK) return rc;
+              return check_imm(err, lineno, f->imm, -2048, 2047, 1, "offset"); }
 
         case FMT_B:
             if (n != 3) return set_err(err, lineno, ASM_ERR_SYNTAX, "expected 'rs1, rs2, label'");
             if (parse_register(tok[0], &f->rs1, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
             if (parse_register(tok[1], &f->rs2, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
-            return parse_value(tok[2], st, addr, 1, &f->imm, err, lineno);
+            { int rc = parse_value(tok[2], st, addr, 1, &f->imm, err, lineno);
+              if (rc != ASM_OK) return rc;
+              return check_imm_token(err, lineno, tok[2], f->imm, -4096, 4094, 2, "branch offset"); }
 
         case FMT_U:
             if (n != 2) return set_err(err, lineno, ASM_ERR_SYNTAX, "expected 'rd, imm'");
             if (parse_register(tok[0], &f->rd, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
-            return parse_value(tok[1], st, addr, 0, &f->imm, err, lineno);
+            { int rc = parse_value(tok[1], st, addr, 0, &f->imm, err, lineno);
+              if (rc != ASM_OK) return rc;
+              return check_imm_token(err, lineno, tok[1], f->imm, -524288, 1048575, 1, "upper immediate"); }
 
         case FMT_J:
             if (n != 2) return set_err(err, lineno, ASM_ERR_SYNTAX, "expected 'rd, label'");
             if (parse_register(tok[0], &f->rd, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
-            return parse_value(tok[1], st, addr, 1, &f->imm, err, lineno);
+            { int rc = parse_value(tok[1], st, addr, 1, &f->imm, err, lineno);
+              if (rc != ASM_OK) return rc;
+              return check_imm_token(err, lineno, tok[1], f->imm, -1048576, 1048574, 2, "jump offset"); }
     }
     return set_err(err, lineno, ASM_ERR_SYNTAX, "unhandled instruction format");
 }
@@ -355,7 +409,7 @@ static int pseudo_instruction_size(const char *mnemonic) {
 static void li_split(int32_t value, uint32_t *upper20, int32_t *lower12) {
     int64_t v = value;
     int64_t upper = (v + 0x800) >> 12;
-    int32_t lower = (int32_t)(v - (upper << 12));
+    int32_t lower = (int32_t)(v - (upper * 4096));
     *upper20 = (uint32_t)(upper & 0xFFFFF);
     *lower12 = lower;
 }
@@ -435,9 +489,15 @@ static int assemble_pseudo(const char *mnemonic, char *operand_str, SymbolTable 
         memory_write_word(mem,addr,encode_instruction(h,f)); return ASM_OK;
     }
     if (strcmp(mnemonic,"fsflags")==0 || strcmp(mnemonic,"fsrm")==0 || strcmp(mnemonic,"fscsr")==0) {
-        if(n!=2) return set_err(err,lineno,ASM_ERR_SYNTAX,"expected rd, rs1");
+        if(n!=1 && n!=2) return set_err(err,lineno,ASM_ERR_SYNTAX,"expected rs1 or rd, rs1");
         const InstructionHandler *h=isa_find_by_mnemonic("csrrw"); Fields f={0};
-        if(parse_register(tok[0],&f.rd,err,lineno)!=ASM_OK||parse_register(tok[1],&f.rs1,err,lineno)!=ASM_OK)return ASM_ERR_BAD_OPERAND;
+        if (n == 1) {
+            f.rd = 0; /* write-only alias: fsflags rs1 == csrrw x0, fflags, rs1 */
+            if(parse_register(tok[0],&f.rs1,err,lineno)!=ASM_OK)return ASM_ERR_BAD_OPERAND;
+        } else {
+            if(parse_register(tok[0],&f.rd,err,lineno)!=ASM_OK||
+               parse_register(tok[1],&f.rs1,err,lineno)!=ASM_OK)return ASM_ERR_BAD_OPERAND;
+        }
         f.csr=strcmp(mnemonic,"fsflags")==0?1u:strcmp(mnemonic,"fsrm")==0?2u:3u;
         memory_write_word(mem,addr,encode_instruction(h,f)); return ASM_OK;
     }

@@ -21,6 +21,7 @@ void cpu_reset(CPUState *cpu, uint32_t start_pc) {
     memset(cpu->regs, 0, sizeof(cpu->regs));
     memset(cpu->fregs, 0, sizeof(cpu->fregs));
     cpu->fcsr = 0;
+    cpu->fp_used = 0;
     cpu->pc = start_pc;
     cpu->next_pc = start_pc;
     cpu->status = CPU_RUNNING;

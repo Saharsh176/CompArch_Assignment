@@ -142,11 +142,22 @@ CPUStatus pipeline_cycle(Pipeline *p, CPUState *cpu, Memory *mem) {
             raise_pipeline_fault(cpu, p->mem_wb.fault,
                                  p->mem_wb.fault_addr, p->mem_wb.instr.raw,
                                  p->mem_wb.handler != NULL, p->mem_wb.fault_msg);
+            cpu->fcsr = p->mem_wb.fcsr_after;
+            /* For data-memory faults fault_addr is the bad data address; the
+             * architectural PC must stay at the faulting instruction. */
+            if (p->mem_wb.fault != PF_ILLEGAL && p->mem_wb.fault != PF_FETCH)
+                cpu->pc = p->mem_wb.pc;
             /* Kill younger work and commit this final clock tick. */
             nx.if_id.valid = nx.id_ex.valid = nx.ex_mem.valid = nx.mem_wb.valid = 0;
             *p = nx;
             return cpu->status;
         }
+
+        if (p->mem_wb.handler &&
+            (p->mem_wb.handler->opcode == 0x53u ||
+             p->mem_wb.handler->format == FMT_R4 ||
+             p->mem_wb.handler->format == FMT_CSR))
+            cpu->fp_used = 1;
 
         if (p->mem_wb.ctrl.reg_write) {
             uint32_t value = p->mem_wb.wb_val;
@@ -168,6 +179,13 @@ CPUStatus pipeline_cycle(Pipeline *p, CPUState *cpu, Memory *mem) {
             cpu->pc = saved_pc;
         }
         nx.retired++;
+        /* Stalls are charged to the instruction that was held and committed only
+           when it retires, so a wrong-path instruction that is stalled in ID but
+           squashed (e.g. fetched past the final ecall) is never counted. */
+        nx.stalls += p->mem_wb.stalls;
+        nx.load_use_stalls += p->mem_wb.load_use;
+        nx.fwd_ex += p->mem_wb.fwd_ex;
+        nx.fwd_mem += p->mem_wb.fwd_mem;
         if (p->lab4) {
             switch (p->mem_wb.bkind) {
                 case 1: nx.branches++;   break;
@@ -182,7 +200,10 @@ CPUStatus pipeline_cycle(Pipeline *p, CPUState *cpu, Memory *mem) {
             }
         }
         if (cpu->status != CPU_RUNNING) {
-            /* An ecall exit retires in order; expose its architectural next PC. */
+            /* Younger instructions may already have executed in EX. Restore
+               the FP status as it stood immediately after this older
+               instruction, just as its other architectural effects are precise. */
+            cpu->fcsr = p->mem_wb.fcsr_after;
             cpu->pc = p->mem_wb.pc;
             nx.if_id.valid = nx.id_ex.valid = nx.ex_mem.valid = nx.mem_wb.valid = 0;
             *p = nx;
@@ -199,12 +220,17 @@ CPUStatus pipeline_cycle(Pipeline *p, CPUState *cpu, Memory *mem) {
         nx.mem_wb.handler = p->ex_mem.handler;
         nx.mem_wb.ctrl = p->ex_mem.ctrl;
         nx.mem_wb.fault_addr = p->ex_mem.fault_addr;
+        nx.mem_wb.fcsr_after = p->ex_mem.fcsr_after;
         snprintf(nx.mem_wb.fault_msg, sizeof(nx.mem_wb.fault_msg), "%s", p->ex_mem.fault_msg);
         nx.mem_wb.bkind = p->ex_mem.bkind;
         nx.mem_wb.redir = p->ex_mem.redir;
         nx.mem_wb.wb_val = p->ex_mem.alu_result;
         nx.mem_wb.sys_a0 = p->ex_mem.sys_a0;
         nx.mem_wb.sys_a7 = p->ex_mem.sys_a7;
+        nx.mem_wb.stalls = p->ex_mem.stalls;
+        nx.mem_wb.fwd_ex = p->ex_mem.fwd_ex;
+        nx.mem_wb.fwd_mem = p->ex_mem.fwd_mem;
+        nx.mem_wb.load_use = p->ex_mem.load_use;
 
         if (p->ex_mem.fault == PF_NONE && p->ex_mem.ctrl.mem_read) {
             uint32_t data = 0;
@@ -247,19 +273,18 @@ CPUStatus pipeline_cycle(Pipeline *p, CPUState *cpu, Memory *mem) {
         nx.ex_mem.store_val = p->id_ex.rs2_val;
         nx.ex_mem.sys_a0 = p->id_ex.sys_a0;
         nx.ex_mem.sys_a7 = p->id_ex.sys_a7;
+        nx.ex_mem.stalls = p->id_ex.stalls;
+        nx.ex_mem.fwd_ex = nx.ex_mem.fwd_mem = 0;
+        nx.ex_mem.load_use = p->id_ex.load_use;
         nx.ex_mem.fault_addr = p->id_ex.pc;
         nx.ex_mem.bkind = 0;
         nx.ex_mem.redir = 0;
 
         if (p->id_ex.fault == PF_NONE) {
-            if (p->id_ex.ctrl.rd_fp || p->id_ex.ctrl.rs2_fp ||
-                p->id_ex.handler->opcode == 0x53u ||
-                p->id_ex.handler->format == FMT_R4 ||
-                p->id_ex.handler->format == FMT_CSR) cpu->fp_used = 1;
             Operands operands = forward_operands(p, &p->id_ex);
             uint32_t a = operands.a, b = operands.b;
-            nx.fwd_ex += (uint64_t)operands.fwd_ex;
-            nx.fwd_mem += (uint64_t)operands.fwd_mem;
+            nx.ex_mem.fwd_ex = (uint32_t)operands.fwd_ex;
+            nx.ex_mem.fwd_mem = (uint32_t)operands.fwd_mem;
             nx.ex_mem.store_val = b;
             uint32_t f3 = p->id_ex.instr.funct3;
             InstrFormat fmt = p->id_ex.handler->format;
@@ -333,6 +358,7 @@ CPUStatus pipeline_cycle(Pipeline *p, CPUState *cpu, Memory *mem) {
                                            p->id_ex.pc, a, b);
             }
         }
+        nx.ex_mem.fcsr_after = cpu->fcsr;
     }
 
     /* ID: decode and ask the standalone hazard unit whether to interlock. */
@@ -345,19 +371,21 @@ CPUStatus pipeline_cycle(Pipeline *p, CPUState *cpu, Memory *mem) {
             hz = hazard_check(p, &candidate, &candidate_ctrl);
             if (hz.stall) {
                 stall = 1;
-                nx.stalls++;
-                if (hz.load_use) nx.load_use_stalls++;
             }
         }
     }
 
     if (stall) {
         nx.if_id = p->if_id;       /* freeze IF/ID */
+        nx.if_id.stalls++;         /* charged to the held instruction */
+        if (hz.load_use) nx.if_id.load_use++;
         nx.id_ex.valid = 0;        /* inject bubble into ID/EX */
     } else if (p->if_id.valid && !redirect) {
         nx.id_ex.valid = 1;
         nx.id_ex.pc = p->if_id.pc;
         nx.id_ex.pred_next = p->if_id.pred_next;
+        nx.id_ex.stalls = p->if_id.stalls;
+        nx.id_ex.load_use = p->if_id.load_use;
         nx.id_ex.instr.raw = p->if_id.raw;
         nx.id_ex.fault = p->if_id.fault;
         if (p->if_id.fault == PF_FETCH) {
@@ -401,6 +429,8 @@ CPUStatus pipeline_cycle(Pipeline *p, CPUState *cpu, Memory *mem) {
         uint32_t raw = 0;
         MemStatus ms = memory_read_word(mem, fetch_pc, &raw);
         nx.if_id.valid = 1;
+        nx.if_id.stalls = 0;
+        nx.if_id.load_use = 0;
         nx.if_id.pc = fetch_pc;
         nx.if_id.raw = raw;
         nx.if_id.fault = (ms == MEM_OK) ? PF_NONE : PF_FETCH;

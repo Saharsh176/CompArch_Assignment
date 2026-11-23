@@ -150,7 +150,7 @@ int main(int argc, char **argv) {
         pipeline_init(&pipeline, forwarding_mode);
         if (sample_pipeline) pipeline_enable_sample(&pipeline, hazard_enabled, raw_pipeline);
         else if (!legacy_pipeline) pipeline_enable_lab4(&pipeline, predictor, trace);
-        if (legacy_pipeline)
+        if (legacy_pipeline && !batch_mode)
             printf("running with 5-stage pipeline simulator (%s)...\n",
                    forwarding_mode ? "forwarding" : "stalling");
         sim_engine_init_pipeline(&engine, &cpu, &mem, &pipeline);
@@ -158,6 +158,7 @@ int main(int argc, char **argv) {
             /* The reference UI's batch loop stops at architectural halt. The
                pipeline raises halt at retirement, after older work is complete. */
             run_batch(&engine, max_cycles, trace);
+            if (!legacy_pipeline) pipeline_print_summary(&pipeline);
         } else {
             run_repl(&engine);
         }

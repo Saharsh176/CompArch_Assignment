@@ -1,0 +1,4923 @@
+--- /dev/null
++++ review_v4/CHANGES_SINCE_V3.diff
+--- 
++++ 
+@@ -0,0 +1,2385 @@
++--- v3/Makefile
+++++ review_v4/Makefile
++@@ -26,7 +26,7 @@
++     pipeline/pipeline.c \
++     main.c
++ OBJS := $(SRCS:.c=.o)
++-TESTS := tests/micro.s tests/forward_priority.s tests/sample1_sum_loop.s tests/sample2_mem_and_branches.s tests/sample3_hazards.s tests/sample4_data_hazards.s tests/load_use_cases.s tests/sample5_addi.s tests/sample6_rv32i_coverage.s tests/sample7_illegal_fault.s tests/sample8_memory_fault.s tests/t1_counted_loop.s tests/t2_nested_loops.s tests/t3_alternating.s tests/t4_calls.s
+++TESTS := tests/micro.s tests/forward_priority.s tests/sample1_sum_loop.s tests/sample2_mem_and_branches.s tests/sample3_hazards.s tests/sample4_data_hazards.s tests/load_use_cases.s tests/sample5_addi.s tests/sample6_rv32i_coverage.s tests/sample7_illegal_fault.s tests/sample8_memory_fault.s tests/t1_counted_loop.s tests/t2_nested_loops.s tests/t3_alternating.s tests/t4_calls.s tests/m_ext.s tests/t1_fp_arith.s tests/t2_conversions.s tests/t3_special_values.s tests/t4_fp_program.s tests/t5_precise_exit.s
++ 
++ .PHONY: test-lab4 test-extended all clean run memcheck test test-single test-pipeline verify verify-reference trace
++ all: $(BIN)
++
++--- v3/assembler/assembler.c
+++++ review_v4/assembler/assembler.c
++@@ -139,6 +139,28 @@
++     return ASM_OK;
++ }
++ 
+++static int check_imm_token(AsmError *err, int lineno, const char *token,
+++                           int32_t v, int32_t lo, int32_t hi,
+++                           int align, const char *what) {
+++    /* Keep the original literal's signed magnitude until range validation.
+++       Otherwise 0xffffffff can wrap to -1 and masquerade as a valid addi. */
+++    if (token && *token) {
+++        char *endptr = NULL;
+++        errno = 0;
+++        long long raw = strtoll(token, &endptr, 0);
+++        if (endptr && *endptr == '\0' && errno != ERANGE) {
+++            if (raw < lo || raw > hi)
+++                return set_err(err, lineno, ASM_ERR_BAD_OPERAND,
+++                               "%s %lld out of range [%d, %d]", what, raw, (int)lo, (int)hi);
+++            if (align > 1 && raw % align != 0)
+++                return set_err(err, lineno, ASM_ERR_BAD_OPERAND,
+++                               "%s %lld is not a multiple of %d (misaligned target)", what, raw, align);
+++            return ASM_OK;
+++        }
+++    }
+++    return check_imm(err, lineno, v, lo, hi, align, what);
+++}
+++
++ /* Parses a decimal/hex literal or a symbol reference. If pc_relative is
++  * non-zero and the token resolves to a symbol, the result is
++  * (symbol_address - addr) -- used for branch/jal targets. */
++@@ -189,6 +211,8 @@
++     char *reg_part = trim(open + 1);
++ 
++     int st_ok = parse_value(imm_part, st, addr, 0, imm_out, err, lineno);
+++    if (st_ok != ASM_OK) return st_ok;
+++    st_ok = check_imm_token(err, lineno, imm_part, *imm_out, -2048, 2047, 1, "offset");
++     if (st_ok != ASM_OK) return st_ok;
++     return parse_register(reg_part, reg_out, err, lineno);
++ }
++@@ -255,8 +279,8 @@
++             if (parse_register(tok[1], &f->rs1, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
++             { int rc = parse_value(tok[2], st, addr, 0, &f->imm, err, lineno);
++               if (rc != ASM_OK) return rc;
++-              if (h->format == FMT_I_SHAMT) return check_imm(err, lineno, f->imm, 0, 31, 1, "shift amount");
++-              return check_imm(err, lineno, f->imm, -2048, 2047, 1, "immediate"); }
+++              if (h->format == FMT_I_SHAMT) return check_imm_token(err, lineno, tok[2], f->imm, 0, 31, 1, "shift amount");
+++              return check_imm_token(err, lineno, tok[2], f->imm, -2048, 2047, 1, "immediate"); }
++ 
++         case FMT_I_LOAD:
++         case FMT_I_JALR:
++@@ -284,21 +308,21 @@
++             if (parse_register(tok[1], &f->rs2, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
++             { int rc = parse_value(tok[2], st, addr, 1, &f->imm, err, lineno);
++               if (rc != ASM_OK) return rc;
++-              return check_imm(err, lineno, f->imm, -4096, 4094, 2, "branch offset"); }
+++              return check_imm_token(err, lineno, tok[2], f->imm, -4096, 4094, 2, "branch offset"); }
++ 
++         case FMT_U:
++             if (n != 2) return set_err(err, lineno, ASM_ERR_SYNTAX, "expected 'rd, imm'");
++             if (parse_register(tok[0], &f->rd, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
++             { int rc = parse_value(tok[1], st, addr, 0, &f->imm, err, lineno);
++               if (rc != ASM_OK) return rc;
++-              return check_imm(err, lineno, f->imm, -524288, 1048575, 1, "upper immediate"); }
+++              return check_imm_token(err, lineno, tok[1], f->imm, -524288, 1048575, 1, "upper immediate"); }
++ 
++         case FMT_J:
++             if (n != 2) return set_err(err, lineno, ASM_ERR_SYNTAX, "expected 'rd, label'");
++             if (parse_register(tok[0], &f->rd, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
++             { int rc = parse_value(tok[1], st, addr, 1, &f->imm, err, lineno);
++               if (rc != ASM_OK) return rc;
++-              return check_imm(err, lineno, f->imm, -1048576, 1048574, 2, "jump offset"); }
+++              return check_imm_token(err, lineno, tok[1], f->imm, -1048576, 1048574, 2, "jump offset"); }
++     }
++     return set_err(err, lineno, ASM_ERR_SYNTAX, "unhandled instruction format");
++ }
++@@ -465,9 +489,15 @@
++         memory_write_word(mem,addr,encode_instruction(h,f)); return ASM_OK;
++     }
++     if (strcmp(mnemonic,"fsflags")==0 || strcmp(mnemonic,"fsrm")==0 || strcmp(mnemonic,"fscsr")==0) {
++-        if(n!=2) return set_err(err,lineno,ASM_ERR_SYNTAX,"expected rd, rs1");
+++        if(n!=1 && n!=2) return set_err(err,lineno,ASM_ERR_SYNTAX,"expected rs1 or rd, rs1");
++         const InstructionHandler *h=isa_find_by_mnemonic("csrrw"); Fields f={0};
++-        if(parse_register(tok[0],&f.rd,err,lineno)!=ASM_OK||parse_register(tok[1],&f.rs1,err,lineno)!=ASM_OK)return ASM_ERR_BAD_OPERAND;
+++        if (n == 1) {
+++            f.rd = 0; /* write-only alias: fsflags rs1 == csrrw x0, fflags, rs1 */
+++            if(parse_register(tok[0],&f.rs1,err,lineno)!=ASM_OK)return ASM_ERR_BAD_OPERAND;
+++        } else {
+++            if(parse_register(tok[0],&f.rd,err,lineno)!=ASM_OK||
+++               parse_register(tok[1],&f.rs1,err,lineno)!=ASM_OK)return ASM_ERR_BAD_OPERAND;
+++        }
++         f.csr=strcmp(mnemonic,"fsflags")==0?1u:strcmp(mnemonic,"fsrm")==0?2u:3u;
++         memory_write_word(mem,addr,encode_instruction(h,f)); return ASM_OK;
++     }
++
++--- v3/main.c
+++++ review_v4/main.c
++@@ -150,7 +150,7 @@
++         pipeline_init(&pipeline, forwarding_mode);
++         if (sample_pipeline) pipeline_enable_sample(&pipeline, hazard_enabled, raw_pipeline);
++         else if (!legacy_pipeline) pipeline_enable_lab4(&pipeline, predictor, trace);
++-        if (legacy_pipeline)
+++        if (legacy_pipeline && !batch_mode)
++             printf("running with 5-stage pipeline simulator (%s)...\n",
++                    forwarding_mode ? "forwarding" : "stalling");
++         sim_engine_init_pipeline(&engine, &cpu, &mem, &pipeline);
++
++--- v3/pipeline/pipeline.c
+++++ review_v4/pipeline/pipeline.c
++@@ -142,6 +142,7 @@
++             raise_pipeline_fault(cpu, p->mem_wb.fault,
++                                  p->mem_wb.fault_addr, p->mem_wb.instr.raw,
++                                  p->mem_wb.handler != NULL, p->mem_wb.fault_msg);
+++            cpu->fcsr = p->mem_wb.fcsr_after;
++             /* For data-memory faults fault_addr is the bad data address; the
++              * architectural PC must stay at the faulting instruction. */
++             if (p->mem_wb.fault != PF_ILLEGAL && p->mem_wb.fault != PF_FETCH)
++@@ -152,6 +153,12 @@
++             return cpu->status;
++         }
++ 
+++        if (p->mem_wb.handler &&
+++            (p->mem_wb.handler->opcode == 0x53u ||
+++             p->mem_wb.handler->format == FMT_R4 ||
+++             p->mem_wb.handler->format == FMT_CSR))
+++            cpu->fp_used = 1;
+++
++         if (p->mem_wb.ctrl.reg_write) {
++             uint32_t value = p->mem_wb.wb_val;
++             if (p->mem_wb.ctrl.wb_src == WB_PC4) value = p->mem_wb.pc + 4u;
++@@ -186,7 +193,10 @@
++             }
++         }
++         if (cpu->status != CPU_RUNNING) {
++-            /* An ecall exit retires in order; expose its architectural next PC. */
+++            /* Younger instructions may already have executed in EX. Restore
+++               the FP status as it stood immediately after this older
+++               instruction, just as its other architectural effects are precise. */
+++            cpu->fcsr = p->mem_wb.fcsr_after;
++             cpu->pc = p->mem_wb.pc;
++             nx.if_id.valid = nx.id_ex.valid = nx.ex_mem.valid = nx.mem_wb.valid = 0;
++             *p = nx;
++@@ -203,6 +213,7 @@
++         nx.mem_wb.handler = p->ex_mem.handler;
++         nx.mem_wb.ctrl = p->ex_mem.ctrl;
++         nx.mem_wb.fault_addr = p->ex_mem.fault_addr;
+++        nx.mem_wb.fcsr_after = p->ex_mem.fcsr_after;
++         snprintf(nx.mem_wb.fault_msg, sizeof(nx.mem_wb.fault_msg), "%s", p->ex_mem.fault_msg);
++         nx.mem_wb.bkind = p->ex_mem.bkind;
++         nx.mem_wb.redir = p->ex_mem.redir;
++@@ -256,10 +267,6 @@
++         nx.ex_mem.redir = 0;
++ 
++         if (p->id_ex.fault == PF_NONE) {
++-            if (p->id_ex.ctrl.rd_fp || p->id_ex.ctrl.rs2_fp ||
++-                p->id_ex.handler->opcode == 0x53u ||
++-                p->id_ex.handler->format == FMT_R4 ||
++-                p->id_ex.handler->format == FMT_CSR) cpu->fp_used = 1;
++             Operands operands = forward_operands(p, &p->id_ex);
++             uint32_t a = operands.a, b = operands.b;
++             nx.fwd_ex += (uint64_t)operands.fwd_ex;
++@@ -337,6 +344,7 @@
++                                            p->id_ex.pc, a, b);
++             }
++         }
+++        nx.ex_mem.fcsr_after = cpu->fcsr;
++     }
++ 
++     /* ID: decode and ask the standalone hazard unit whether to interlock. */
++
++--- v3/pipeline/pipeline_state.h
+++++ review_v4/pipeline/pipeline_state.h
++@@ -51,6 +51,7 @@
++     uint32_t store_val;
++     uint32_t sys_a0, sys_a7;
++     uint32_t fault_addr;
+++    uint32_t fcsr_after;  /* precise FP status after this instruction's EX stage */
++     char fault_msg[128];
++     int bkind;            /* Lab 4: 0 none, 1 cond branch, 2 jal, 3 jalr */
++     int redir;            /* Lab 4: this instruction caused a redirect */
++@@ -67,6 +68,7 @@
++     uint32_t wb_val;
++     uint32_t sys_a0, sys_a7;
++     uint32_t fault_addr;
+++    uint32_t fcsr_after;  /* restore point if this instruction terminates execution */
++     char fault_msg[128];
++     int bkind;
++     int redir;
++
++--- /dev/null
+++++ review_v4/reference_review/run_tests.py
++--- 
+++++ 
++@@ -0,0 +1,232 @@
+++#!/usr/bin/env python3
+++"""Regression suite for the RV32 pipeline simulator.  Run with `make test`.
+++
+++For every program in tests/ it runs the single-cycle oracle and every
+++pipeline configuration, and checks:
+++
+++  1. the program exits cleanly;
+++  2. every x register, every f register, fcsr and every printed character
+++     match the single-cycle oracle;
+++  3. `retired` equals the oracle's instruction count;
+++  4. the cycle-accounting identities hold exactly:
+++        classic model :  cycles = retired + stalls + flushes + 4
+++        predict model :  cycles = retired + 4 + 2*redirects + stalls
+++                         redirects = mispredicts + jalr
+++  5. where a lab sheet publishes reference figures for a program whose
+++     source the sheet also gives, the figures match (GOLDEN_STATS);
+++  6. expected final register values / printed output (GOLDEN_STATE).
+++"""
+++
+++import os
+++import re
+++import struct
+++import subprocess
+++import sys
+++
+++HERE = os.path.dirname(os.path.abspath(__file__))
+++ROOT = os.path.dirname(HERE)
+++RVSIM = os.path.join(os.path.dirname(ROOT), "rvsim")
+++
+++PREDICTORS = ["not-taken", "btfn", "1bit", "2bit"]
+++HAZARDS = ["forward", "stall"]
+++
+++X_ABI = ("zero ra sp gp tp t0 t1 t2 s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 "
+++         "s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 t3 t4 t5 t6").split()
+++F_ABI = ("ft0 ft1 ft2 ft3 ft4 ft5 ft6 ft7 fs0 fs1 fa0 fa1 fa2 fa3 fa4 fa5 fa6 fa7 "
+++         "fs2 fs3 fs4 fs5 fs6 fs7 fs8 fs9 fs10 fs11 ft8 ft9 ft10 ft11").split()
+++
+++
+++def fbits(x):
+++    """IEEE-754 single bit pattern of a Python float."""
+++    return struct.unpack("<I", struct.pack("<f", x))[0]
+++
+++
+++# --------------------------------------------------------------------------
+++# Reference figures published in the lab sheets, for programs whose source
+++# the sheets give (or describe precisely enough to reconstruct).
+++# key: (program, mode) -> {stat: value}
+++# --------------------------------------------------------------------------
+++GOLDEN_STATS = {}
+++
+++
+++def classic(prog, stall, fwd):
+++    c, s, f = stall
+++    GOLDEN_STATS[(prog, "classic-stall")] = dict(cycles=c, stalls=s, flushes=f)
+++    c, s, f, fe, fm = fwd
+++    GOLDEN_STATS[(prog, "classic-forward")] = dict(cycles=c, stalls=s, flushes=f,
+++                                                   fwd_ex=fe, fwd_mem=fm)
+++
+++
+++# Lab Sheet 2 section 7 and Lab Sheet 3 section 9 (both tables).
+++classic("micro.s",                    (15, 6, 0),    (9, 0, 0, 2, 1))
+++classic("sample1_sum_loop.s",         (108, 40, 11), (68, 0, 11, 13, 11))
+++classic("sample2_mem_and_branches.s", (26, 8, 1),    (18, 0, 1, 2, 2))
+++classic("sample4_data_hazards.s",     (69, 35, 1),   (36, 2, 1, 9, 7))
+++GOLDEN_STATS[("sample4_data_hazards.s", "classic-forward")]["load_use"] = 2
+++
+++# Lab Sheet 3 appendix A: the same program on the Lab 4/5 timing model.
+++GOLDEN_STATS[("sample4_data_hazards.s", "not-taken/forward")] = dict(
+++    cycles=37, stalls=2, forwards=19, redirects=1)
+++GOLDEN_STATS[("sample4_data_hazards.s", "not-taken/stall")] = dict(
+++    cycles=62, stalls=27, redirects=1)
+++
+++# Lab Sheet 4 section 9: cycles and mispredicts per predictor.
+++LAB4 = {
+++    #                      instrs branches  cycles(nt,btfn,1bit,2bit)  mispredicts          jal
+++    "t1_counted_loop.s": (37, 10, (59, 43, 45, 45), (9, 1, 2, 2),    0),
+++    "t2_nested_loops.s": (52, 16, (78, 66, 76, 70), (11, 5, 10, 7),  0),
+++    "t3_alternating.s":  (50, 16, (76, 64, 74, 74), (11, 5, 10, 10), 4),
+++}
+++for prog, (instrs, branches, cycles, misses, jal) in LAB4.items():
+++    for pred, c, m in zip(PREDICTORS, cycles, misses):
+++        GOLDEN_STATS[(prog, pred + "/forward")] = dict(
+++            cycles=c, retired=instrs, branches=branches, mispredicts=m,
+++            jal=jal, jalr=0, stalls=0, redirects=m)
+++
+++# --------------------------------------------------------------------------
+++# Expected architectural results.  "out" is the program's printed output;
+++# register names are ABI names; values are 32-bit patterns.
+++# --------------------------------------------------------------------------
+++GOLDEN_STATE = {
+++    "sample1_sum_loop.s": dict(out="55", t1=55, a0=55),
+++    "sample2_mem_and_branches.s": dict(a0=0xfffffff6, a1=0xf6, a2=1),
+++    "sample3_hazards.s": dict(out="42", a0=42, t1=7, t2=7, t3=14, t4=1),
+++    "micro.s": dict(t0=5, t1=15, t2=20),
+++    "sample4_data_hazards.s": dict(   # Lab Sheet 3 appendix: expected final registers
+++        out="36", t0=5, t1=15, t2=20, t3=5, t4=8, t5=9, t6=8, s0=1, s1=2, s2=3,
+++        s3=15, s4=7, s5=8, s6=20, s7=28, s8=36, s9=36, s10=4, s11=4, a0=36, gp=0x78),
+++    "t1_counted_loop.s": dict(out="55", a0=55),
+++    "t2_nested_loops.s": dict(out="22", a0=22),
+++    "t3_alternating.s": dict(out="44", a0=44),
+++    "t4_calls.s": dict(out="63", s0=63),
+++    "m_ext.s": dict(
+++        out="42", s0=42, s1=0xffffffee, s2=0x3fffffff, s3=0xfffffffa, s4=0xfffffffe,
+++        s5=14, s6=2, s7=0xffffffdf, s8=1, s9=0x24924924, s10=1, s11=0xffffffff,
+++        a1=100, a2=0x80000000, a3=0, a4=0xffffffff),
+++    "t1_fp_arith.s": dict(
+++        out="14", fcsr=0x01,
+++        fs0=fbits(3.75), fs3=fbits(14.0625), fs5=fbits(9.0), fs6=fbits(7.5),
+++        fs7=fbits(2.5), fs8=fbits(3.0), fs9=fbits(6.375), fs10=fbits(0.375),
+++        fs11=fbits(-0.375), ft8=fbits(-6.375), ft0=fbits(0.5), ft1=fbits(0.75),
+++        ft2=fbits(2.0), ft3=fbits(0.4), ft4=fbits(6.375), ft5=fbits(-6.375),
+++        ft6=fbits(6.375), ft7=fbits(14.0625), t0=fbits(14.0625), t1=fbits(6.375)),
+++    # self-checking: s0 = failed cases, s2 = cases run
+++    "t2_conversions.s": dict(out="0", s0=0, s1=0, s2=37),
+++    "t3_special_values.s": dict(
+++        out="0", s0=0, s1=0, s2=29, fcsr=0,
+++        t0=1 << 0, t1=1 << 1, t2=1 << 2, t3=1 << 3, t4=1 << 4,
+++        a2=1 << 5, a3=1 << 6, a4=1 << 7, a5=1 << 8, a6=1 << 9),
+++    "t5_precise_exit.s": dict(out="7", a0=7),
+++    # Lab Sheet 5: "It prints 12000014141000"
+++    "t4_fp_program.s": dict(out="12000014141000", fa0=fbits(120.0), fa2=fbits(1.0),
+++                            fa1=fbits(1.4142135)),
+++}
+++
+++# --------------------------------------------------------------------------
+++
+++
+++def run(prog, args):
+++    r = subprocess.run([RVSIM, os.path.join("tests", prog)] + args, cwd=ROOT,
+++                       capture_output=True, text=True, timeout=60)
+++    return parse(r.stdout)
+++
+++
+++def parse(text):
+++    res = dict(regs={}, reglines=[], stats={}, status=None, out="")
+++    marker = "\n---------------------------- registers"
+++    head = text.split(marker)[0] if marker in text else text
+++    # everything after the "assembled ..." line and before the dump is program output
+++    res["out"] = head.split("\n", 1)[1].strip() if "\n" in head else ""
+++
+++    for line in text.splitlines():
+++        if re.match(r"^(x|f)\d", line):
+++            res["reglines"].append(line.rstrip())
+++            for idx, name, val in re.findall(r"([xf]\d+)\s*/(\w+)\s*=0x([0-9a-f]{8})", line):
+++                res["regs"][name] = int(val, 16)
+++        elif line.startswith("fcsr"):
+++            res["reglines"].append(line.rstrip())
+++            res["regs"]["fcsr"] = int(re.search(r"0x([0-9a-f]+)", line).group(1), 16)
+++        elif line.startswith("status"):
+++            m = re.match(r"status = (\w+)\s+cycles = (\d+)", line)
+++            res["status"], res["stats"]["cycles"] = m.group(1), int(m.group(2))
+++        elif line.startswith("pipeline:"):                      # classic summary line
+++            for k, v in re.findall(r"(\w+)=(\d+)(?![\d.])", line):
+++                res["stats"][k] = int(v)
+++        else:                                                   # predict stats block
+++            m = re.match(r"(\w+)\s+= (\d+)\b(?!\.)", line)
+++            if m:
+++                res["stats"][m.group(1)] = int(m.group(2))
+++    return res
+++
+++
+++def modes():
+++    yield "classic-stall", ["--pipeline"]
+++    yield "classic-forward", ["--pipeline-forward"]
+++    for p in PREDICTORS:
+++        for h in HAZARDS:
+++            yield "%s/%s" % (p, h), ["--batch", "--predictor", p, "--hazard", h]
+++
+++
+++def main():
+++    if not os.path.exists(RVSIM):
+++        sys.exit("rvsim not built: run `make` first")
+++
+++    progs = sorted(f for f in os.listdir(HERE) if f.endswith(".s"))
+++    checks = failures = 0
+++
+++    def check(ok, what):
+++        nonlocal checks, failures
+++        checks += 1
+++        if not ok:
+++            failures += 1
+++            print("  FAIL  " + what)
+++
+++    for prog in progs:
+++        ref = run(prog, ["--batch", "--single-cycle"])
+++        instrs = ref["stats"].get("cycles")
+++        check(ref["status"] == "ECALL_EXIT", "%s: single-cycle status %s" % (prog, ref["status"]))
+++
+++        for name, want in GOLDEN_STATE.get(prog, {}).items():
+++            got = ref["out"] if name == "out" else ref["regs"].get(name, 0)
+++            shown = got if name == "out" else "0x%08x" % got
+++            wanted = want if name == "out" else "0x%08x" % want
+++            check(got == want, "%s: %s = %s, expected %s" % (prog, name, shown, wanted))
+++
+++        summary = []
+++        for mode, args in modes():
+++            r = run(prog, args)
+++            s = r["stats"]
+++            tag = "%s [%s]" % (prog, mode)
+++            check(r["status"] == "ECALL_EXIT", "%s: status %s" % (tag, r["status"]))
+++            check(r["reglines"] == ref["reglines"], "%s: registers differ from the oracle" % tag)
+++            check(r["out"] == ref["out"], "%s: printed %r, oracle printed %r" % (tag, r["out"], ref["out"]))
+++            check(s.get("retired") == instrs,
+++                  "%s: retired %s, oracle executed %s" % (tag, s.get("retired"), instrs))
+++
+++            if mode.startswith("classic"):
+++                check(s["cycles"] == s["retired"] + s["stalls"] + s["flushes"] + 4,
+++                      "%s: cycles != retired + stalls + flushes + 4  %s" % (tag, s))
+++                check(s["load_use"] <= s["stalls"], "%s: load_use > stalls" % tag)
+++            else:
+++                check(s["cycles"] == s["retired"] + 4 + 2 * s["redirects"] + s["stalls"],
+++                      "%s: cycles != retired + 4 + 2*redirects + stalls  %s" % (tag, s))
+++                check(s["redirects"] == s["mispredicts"] + s["jalr"],
+++                      "%s: redirects != mispredicts + jalr  %s" % (tag, s))
+++                check(s["squashed"] == 2 * s["redirects"], "%s: squashed != 2*redirects" % tag)
+++
+++            for k, want in GOLDEN_STATS.get((prog, mode), {}).items():
+++                check(s.get(k) == want,
+++                      "%s: %s = %s, lab sheet says %s" % (tag, k, s.get(k), want))
+++
+++            if mode in ("classic-stall", "classic-forward", "2bit/stall", "2bit/forward"):
+++                summary.append("%s %d" % (mode, s["cycles"]))
+++
+++        print("%-28s %4d instrs | %s" % (prog, instrs, " | ".join(summary)))
+++
+++    print()
+++    print("%d checks, %d failed" % (checks, failures))
+++    sys.exit(1 if failures else 0)
+++
+++
+++if __name__ == "__main__":
+++    main()
++
++--- /dev/null
+++++ review_v4/reference_review/tests/m_ext.s
++--- 
+++++ 
++@@ -0,0 +1,36 @@
+++# m_ext.s -- the RV32M extension, including the two defined corner cases of
+++# division (by zero, and INT_MIN / -1). No pipeline change was needed for any
+++# of these instructions: they arrive through the ISA registry.
+++# Prints 42.
+++
+++.text
+++.globl main
+++main:
+++    addi t0, zero, 6
+++    addi t1, zero, 7
+++    mul  s0, t0, t1       # 42
+++    addi t2, zero, -3
+++    mul  s1, t0, t2       # -18            = 0xffffffee
+++    li   t3, 0x7fffffff
+++    mulh   s2, t3, t3     # high(0x7fffffff^2)        = 0x3fffffff
+++    mulhu  s3, t2, t2     # high(0xfffffffd^2)        = 0xfffffffa
+++    mulhsu s4, t2, t3     # high(-3 * 0x7fffffff)     = 0xfffffffe
+++    addi t4, zero, 100
+++    div  s5, t4, t1       # 14
+++    rem  s6, t4, t1       # 2
+++    div  s7, t4, t2       # -33            = 0xffffffdf
+++    rem  s8, t4, t2       # 1   (sign follows the dividend)
+++    divu s9, t2, t1       # 0xfffffffd / 7 = 0x24924924
+++    remu s10, t2, t1      # 0xfffffffd % 7 = 1
+++    div  s11, t4, zero    # divide by zero -> all ones
+++    rem  a1, t4, zero     # ... and the remainder is the dividend: 100
+++    li   t5, 0x80000000
+++    addi t6, zero, -1
+++    div  a2, t5, t6       # overflow: INT_MIN / -1 = INT_MIN
+++    rem  a3, t5, t6       # ... remainder 0
+++    divu a4, t4, zero     # 0xffffffff
+++    mv   a0, s0
+++    addi a7, zero, 1
+++    ecall                 # print 42
+++    addi a7, zero, 10
+++    ecall
++
++--- /dev/null
+++++ review_v4/reference_review/tests/micro.s
++--- 
+++++ 
++@@ -0,0 +1,13 @@
+++# micro.s -- Lab Sheet 3, Section 4. Five instructions, two distance-1
+++# dependences; small enough to trace by hand.
+++#   stalling only : 15 cycles, 6 stalls, CPI 3.00
+++#   forwarding    :  9 cycles, 0 stalls, CPI 1.80 (the ideal pipeline)
+++
+++.text
+++.globl main
+++main:
+++    addi t0, zero, 5      # I1 @0x00
+++    addi t1, t0, 10       # I2 @0x04  RAW on t0, distance 1
+++    add  t2, t1, t0       # I3 @0x08  RAW on t1 (d=1) and t0 (d=2)
+++    addi a7, zero, 10     # I4 @0x0c
+++    ecall                 # I5 @0x10
++
++--- /dev/null
+++++ review_v4/reference_review/tests/sample1_sum_loop.s
++--- 
+++++ 
++@@ -0,0 +1,30 @@
+++# Sums integers 1..10 using a loop, prints the result, then exits.
+++# Expected result: a0 (and the value stored to 'result') = 55
+++
+++.text
+++.globl main
+++main:
+++    addi t0, zero, 0      # t0 = i = 0
+++    addi t1, zero, 0      # t1 = sum = 0
+++    addi t2, zero, 11     # t2 = loop bound (exclusive)
+++
+++loop:
+++    addi t0, t0, 1        # i++
+++    beq  t0, t2, done     # if i == 11, exit loop
+++    add  t1, t1, t0       # sum += i
+++    j    loop
+++
+++done:
+++    add  a0, t1, zero     # a0 = sum (for printing and as "return value")
+++    li   gp, result       # gp = address of 'result' (li accepts a label operand)
+++    sw   a0, 0(gp)        # store result to memory
+++
+++    addi a7, zero, 1      # syscall 1 = print integer in a0
+++    ecall
+++
+++    addi a7, zero, 10     # syscall 10 = exit
+++    ecall
+++
+++.data
+++result:
+++    .word 0
++
++--- /dev/null
+++++ review_v4/reference_review/tests/sample2_mem_and_branches.s
++--- 
+++++ 
++@@ -0,0 +1,37 @@
+++# Exercises byte/halfword/word stores+loads (incl. sign vs zero extension)
+++# and a few branch/comparison instructions.
+++#
+++# Expected final state (check with `regs` in interactive mode, or diff the
+++# --batch dump against this):
+++#   a0 = 0xfffffff6   (-10, sign-extended lb of a byte holding 0xf6)
+++#   a1 = 0x000000f6   (zero-extended lbu of the same byte)
+++#   a2 = 1             (result of the blt/bge comparison chain below)
+++
+++.text
+++.globl main
+++main:
+++    li   t0, buf            # t0 = address of buf
+++
+++    addi t1, zero, -10      # t1 = -10
+++    sb   t1, 0(t0)          # store low byte of -10 (0xf6) at buf[0]
+++
+++    lb   a0, 0(t0)          # sign-extended reload -> 0xfffffff6
+++    lbu  a1, 0(t0)          # zero-extended reload -> 0x000000f6
+++
+++    addi t2, zero, 3
+++    addi t3, zero, 7
+++    addi a2, zero, 0        # a2 = 0 by default
+++
+++    blt  t2, t3, set_true   # 3 < 7 is true -> a2 should end up 1
+++    j    after
+++
+++set_true:
+++    addi a2, zero, 1
+++
+++after:
+++    addi a7, zero, 10       # exit
+++    ecall
+++
+++.data
+++buf:
+++    .byte 0
++
++--- /dev/null
+++++ review_v4/reference_review/tests/sample3_hazards.s
++--- 
+++++ 
++@@ -0,0 +1,37 @@
+++# sample3_hazards.s -- a mixed bag of hazards for the Lab 2 pipeline:
+++# back-to-back dependences, a load followed by its use, a store of a value
+++# just computed, a taken branch, a jal/jalr call and return.
+++# (Lab Sheet 2's Appendix A program was not part of the handout; this is a
+++# stand-in written for this simulator, so the sheet's 44/19/3 figures do not
+++# apply to it.)
+++# Prints 42.
+++
+++.text
+++.globl main
+++main:
+++    addi t0, zero, 6      # t0 = 6
+++    addi t1, t0, 1        # distance 1            -> t1 = 7
+++    la   gp, cell
+++    sw   t1, 0(gp)        # store a just-computed value
+++    lw   t2, 0(gp)        # t2 = 7
+++    add  t3, t2, t2       # load-use              -> t3 = 14
+++    jal  ra, triple       # call: a0 = 3 * t3 = 42
+++    beq  a0, zero, skip   # not taken
+++    addi t4, zero, 1
+++skip:
+++    bne  t4, zero, done   # taken
+++    addi a0, zero, 0      # squashed -- must never execute
+++done:
+++    addi a7, zero, 1
+++    ecall                 # print 42
+++    addi a7, zero, 10
+++    ecall                 # exit
+++
+++triple:
+++    add  a0, t3, t3
+++    add  a0, a0, t3
+++    jalr zero, 0(ra)      # return
+++
+++.data
+++cell:
+++    .word 0
++
++--- /dev/null
+++++ review_v4/reference_review/tests/sample4_data_hazards.s
++--- 
+++++ 
++@@ -0,0 +1,53 @@
+++# sample4_data_hazards.s -- Lab Sheet 3, Appendix A. One block per hazard class.
+++# Prints 36 and exits; 29 instructions retired.
+++
+++.text
+++.globl main
+++main:
+++    # ---- Block A: EX/MEM hazards, three in a row ------------------------
+++    addi t0, zero, 5      # t0 = 5
+++    addi t1, t0, 10       # t0 at distance 1          -> t1 = 15
+++    add  t2, t1, t0       # t1 at 1, t0 at 2          -> t2 = 20
+++    sub  t3, t2, t1       # t2 at 1, t1 at 2          -> t3 = 5
+++
+++    # ---- Block B: MEM/WB hazards, and distance 3 (no hazard) ------------
+++    addi t4, zero, 8      # t4 = 8
+++    addi t5, zero, 9      # independent
+++    add  t6, t4, zero     # t4 at distance 2          -> t6 = 8
+++    addi s0, zero, 1      # independent
+++    addi s1, zero, 2      # independent
+++    add  s2, s0, s1       # s0 at 3, s1 at 2          -> s2 = 3
+++
+++    # ---- Block C: x0 is never a dependency -----------------------------
+++    addi zero, t0, 99     # dst = x0: nothing to depend on
+++    add  s3, zero, t1     # reads x0: no hazard       -> s3 = 15
+++
+++    # ---- Block D: load-use ---------------------------------------------
+++    la   gp, data         # lui + addi: itself a distance-1 pair
+++    lw   s4, 0(gp)        # gp at distance 1          -> s4 = 7
+++    addi s5, s4, 1        # LOAD-USE                  -> s5 = 8
+++    lw   s6, 4(gp)        # s6 = 20
+++    add  s7, s6, s5       # LOAD-USE on s6            -> s7 = 28
+++
+++    # ---- Block E: the store-data port ----------------------------------
+++    add  s8, s7, s5       # s8 = 36
+++    sw   s8, 8(gp)        # s8 at distance 1, as src2
+++    lw   s9, 8(gp)        # s9 = 36
+++
+++    # ---- Block F: a branch whose operands are still in the pipe --------
+++    addi s10, zero, 4
+++    addi s11, zero, 4
+++    beq  s10, s11, show   # s11 at 1, s10 at 2; taken
+++    addi s9, zero, 0      # squashed -- must never execute
+++show:
+++    add  a0, s9, zero     # a0 = 36
+++    addi a7, zero, 1
+++    ecall                 # print a0
+++    addi a7, zero, 10
+++    ecall                 # exit
+++
+++.data
+++data:
+++    .word 7
+++    .word 20
+++    .word 0
++
++--- /dev/null
+++++ review_v4/reference_review/tests/t1_counted_loop.s
++--- 
+++++ 
++@@ -0,0 +1,19 @@
+++# t1_counted_loop.s -- Lab Sheet 4, Section 4. One backward branch executed
+++# ten times: T T T T T T T T T N. Prints 55; 37 instructions retired.
+++#   mispredicts: not-taken 9, btfn 1, 1bit 2, 2bit 2
+++#   cycles:      59, 43, 45, 45
+++
+++.text
+++.globl main
+++main:
+++    addi t0, zero, 10     # 0x00 counter
+++    addi t1, zero, 0      # 0x04 sum
+++loop:
+++    add  t1, t1, t0       # 0x08
+++    addi t0, t0, -1       # 0x0c
+++    bne  t0, zero, loop   # 0x10 backward branch, target 0x08
+++    mv   a0, t1           # 0x14
+++    addi a7, zero, 1
+++    ecall                 # print 55
+++    addi a7, zero, 10
+++    ecall                 # exit
++
++--- /dev/null
+++++ review_v4/reference_review/tests/t1_fp_arith.s
++--- 
+++++ 
++@@ -0,0 +1,47 @@
+++# t1_fp_arith.s -- loads, stores, moves and the arithmetic instructions.
+++# FP dependences are handled by exactly the Lab 3 machinery: the
+++# fadd -> fmul pair forwards from EX/MEM, and flw -> fmul is the program's
+++# single load-use stall.
+++# (Lab Sheet 5's own test programs were not part of the handout; this is a
+++# stand-in written for this simulator, so the sheet's cycle counts do not
+++# apply to it.)
+++# Prints 14.
+++
+++.text
+++.globl main
+++main:
+++    la   a0, vals
+++    flw  fs1, 0(a0)             # 1.5
+++    flw  fs2, 4(a0)             # 2.25
+++    fadd.s fs0, fs1, fs2        # 3.75        produces fs0
+++    fmul.s fs3, fs0, fs0        # 14.0625     consumes fs0 one instruction later
+++    flw  fs4, 8(a0)             # 3.0
+++    fmul.s fs5, fs4, fs4        # 9.0         LOAD-USE: one stall, then MEM/WB
+++    fsub.s fs6, fs5, fs1        # 7.5
+++    fdiv.s fs7, fs6, fs4        # 2.5
+++    fsqrt.s fs8, fs5            # 3.0
+++    fmadd.s fs9, fs1, fs2, fs4  # 1.5*2.25 + 3.0 = 6.375   (three sources)
+++    fmsub.s fs10, fs1, fs2, fs4 # 1.5*2.25 - 3.0 = 0.375
+++    fnmsub.s fs11, fs1, fs2, fs4 # -(1.5*2.25) + 3.0 = -0.375
+++    fnmadd.s ft8, fs1, fs2, fs4  # -(1.5*2.25) - 3.0 = -6.375
+++    fdiv.s ft0, fs1, fs4        # 0.5: exact
+++    fdiv.s ft1, fs2, fs4        # 0.75: exact
+++    fdiv.s ft2, fs4, fs1        # 2.0: exact
+++    fdiv.s ft3, fs1, fs0        # 1.5/3.75 = 0.4: INEXACT -> NX
+++    fmv.s  ft4, fs9             # 6.375
+++    fneg.s ft5, fs9             # -6.375
+++    fabs.s ft6, ft5             # 6.375
+++    fsw  fs3, 12(a0)            # store 14.0625 ...
+++    lw   t0, 12(a0)             # ... and read its bits back as an integer
+++    fmv.x.w t1, fs9             # raw bits of 6.375
+++    fmv.w.x ft7, t0             # and back into the f file
+++    fcvt.w.s a0, fs3, rtz       # 14 (inexact, but NX is already set)
+++    addi a7, zero, 1
+++    ecall                       # print 14
+++    addi a7, zero, 10
+++    ecall
+++
+++.data
+++vals:
+++    .float 1.5, 2.25, 3.0
+++    .word 0
++
++--- /dev/null
+++++ review_v4/reference_review/tests/t2_conversions.s
++--- 
+++++ 
++@@ -0,0 +1,301 @@
+++# t2_conversions.s -- conversions and rounding. Exercises every rounding
+++# mode both statically (the rm operand) and dynamically (fcsr.frm set with
+++# fsrm, then an instruction with no rm operand), the saturating out-of-range
+++# cases, and the round-to-nearest-max-magnitude tie.
+++# Self-checking, exactly like t3_special_values.s:
+++#   s0 = number of failed cases (0 when everything is right; also printed)
+++#   s1 = bitmask of failed cases (cases 0-31)   s2 = number of cases run (37)
+++
+++.text
+++.globl main
+++main:
+++    la   gp, consts
+++    flw  fs0, 0(gp)             # 2.5
+++    flw  fs1, 4(gp)             # -2.5
+++    flw  fs2, 8(gp)             # 3.5
+++    flw  fs3, 12(gp)            # 1.0
+++    flw  fs4, 16(gp)            # 2^-24: half an ulp of 1.0
+++    flw  fs5, 20(gp)            # 3e9: too big for int32, fits uint32
+++    flw  fs6, 24(gp)            # quiet NaN
+++    li   s4, 16777217           # 2^24 + 1: needs 25 significant bits
+++    addi s5, zero, -1           # 0xffffffff
+++    la   s3, expected
+++
+++    # case  0: fcvt.w.s(2.5, rne) -> 2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs0, rne
+++    jal  ra, check
+++
+++    # case  1: fcvt.w.s(2.5, rtz) -> 2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs0, rtz
+++    jal  ra, check
+++
+++    # case  2: fcvt.w.s(2.5, rdn) -> 2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs0, rdn
+++    jal  ra, check
+++
+++    # case  3: fcvt.w.s(2.5, rup) -> 3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs0, rup
+++    jal  ra, check
+++
+++    # case  4: fcvt.w.s(2.5, rmm) -> 3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs0, rmm
+++    jal  ra, check
+++
+++    # case  5: fcvt.w.s(-2.5, rne) -> -2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs1, rne
+++    jal  ra, check
+++
+++    # case  6: fcvt.w.s(-2.5, rtz) -> -2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs1, rtz
+++    jal  ra, check
+++
+++    # case  7: fcvt.w.s(-2.5, rdn) -> -3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs1, rdn
+++    jal  ra, check
+++
+++    # case  8: fcvt.w.s(-2.5, rup) -> -2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs1, rup
+++    jal  ra, check
+++
+++    # case  9: fcvt.w.s(-2.5, rmm) -> -3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs1, rmm
+++    jal  ra, check
+++
+++    # case 10: fcvt.w.s(3.5, rne) -> 4
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs2, rne
+++    jal  ra, check
+++
+++    # case 11: fcvt.w.s(3.5, rtz) -> 3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs2, rtz
+++    jal  ra, check
+++
+++    # case 12: fcvt.w.s(3.5, rdn) -> 3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs2, rdn
+++    jal  ra, check
+++
+++    # case 13: fcvt.w.s(3.5, rup) -> 4
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs2, rup
+++    jal  ra, check
+++
+++    # case 14: fcvt.w.s(3.5, rmm) -> 4
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs2, rmm
+++    jal  ra, check
+++
+++    # case 15: frm=rne, fcvt.w.s(-2.5) with no rm operand -> -2
+++    fsflags zero                # clear all flags
+++    addi t0, zero, 0
+++    fsrm t0
+++    fcvt.w.s a0, fs1
+++    jal  ra, check
+++
+++    # case 16: frm=rtz, fcvt.w.s(-2.5) with no rm operand -> -2
+++    fsflags zero                # clear all flags
+++    addi t0, zero, 1
+++    fsrm t0
+++    fcvt.w.s a0, fs1
+++    jal  ra, check
+++
+++    # case 17: frm=rdn, fcvt.w.s(-2.5) with no rm operand -> -3
+++    fsflags zero                # clear all flags
+++    addi t0, zero, 2
+++    fsrm t0
+++    fcvt.w.s a0, fs1
+++    jal  ra, check
+++
+++    # case 18: frm=rup, fcvt.w.s(-2.5) with no rm operand -> -2
+++    fsflags zero                # clear all flags
+++    addi t0, zero, 3
+++    fsrm t0
+++    fcvt.w.s a0, fs1
+++    jal  ra, check
+++
+++    # case 19: frm=rmm, fcvt.w.s(-2.5) with no rm operand -> -3
+++    fsflags zero                # clear all flags
+++    addi t0, zero, 4
+++    fsrm t0
+++    fcvt.w.s a0, fs1
+++    jal  ra, check
+++
+++    # case 20: 1 + 2^-24 under rne: the tie goes to even, 1.0
+++    fsflags zero                # clear all flags
+++    fsrm zero                   # back to rne
+++    fadd.s ft0, fs3, fs4, rne
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 21: 1 + 2^-24 under rmm: the tie goes away, 1.0000001
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs3, fs4, rmm
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 22: 1 + 2^-24 under rtz -> 1.0
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs3, fs4, rtz
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 23: 1 + 2^-24 under rup -> 1.0000001
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs3, fs4, rup
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 24: fcvt.wu.s(-2.5) -> 0, NV only (clipped, not inexact)
+++    fsflags zero                # clear all flags
+++    fcvt.wu.s a0, fs1, rne
+++    jal  ra, check
+++
+++    # case 25: fcvt.wu.s(2.5, rup) -> 3
+++    fsflags zero                # clear all flags
+++    fcvt.wu.s a0, fs0, rup
+++    jal  ra, check
+++
+++    # case 26: fcvt.w.s(NaN) -> INT_MAX, NV
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs6
+++    jal  ra, check
+++
+++    # case 27: fcvt.wu.s(NaN) -> UINT_MAX, NV
+++    fsflags zero                # clear all flags
+++    fcvt.wu.s a0, fs6
+++    jal  ra, check
+++
+++    # case 28: fcvt.w.s(3e9) -> saturates at INT_MAX, NV
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs5
+++    jal  ra, check
+++
+++    # case 29: fcvt.w.s(-3e9) -> saturates at INT_MIN, NV
+++    fsflags zero                # clear all flags
+++    fneg.s ft1, fs5
+++    fcvt.w.s a0, ft1
+++    jal  ra, check
+++
+++    # case 30: fcvt.wu.s(3e9) -> 3000000000, exact
+++    fsflags zero                # clear all flags
+++    fcvt.wu.s a0, fs5
+++    jal  ra, check
+++
+++    # case 31: fcvt.s.w(2^24+1, rne) -> 2^24, NX
+++    fsflags zero                # clear all flags
+++    fcvt.s.w ft0, s4, rne
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 32: fcvt.s.w(2^24+1, rmm) -> 2^24+2, NX
+++    fsflags zero                # clear all flags
+++    fcvt.s.w ft0, s4, rmm
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 33: fcvt.s.w(2^24+1, rup) -> 2^24+2, NX
+++    fsflags zero                # clear all flags
+++    fcvt.s.w ft0, s4, rup
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 34: fcvt.s.w(-1) -> -1.0, exact
+++    fsflags zero                # clear all flags
+++    fcvt.s.w ft0, s5
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 35: fcvt.s.wu(0xffffffff, rne) -> 2^32, NX
+++    fsflags zero                # clear all flags
+++    fcvt.s.wu ft0, s5, rne
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 36: fcvt.s.wu(0xffffffff, rtz) -> largest float below 2^32, NX
+++    fsflags zero                # clear all flags
+++    fcvt.s.wu ft0, s5, rtz
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    mv   a0, s0
+++    addi a7, zero, 1
+++    ecall                       # print the number of failed cases: 0
+++    addi a7, zero, 10
+++    ecall
+++
+++
+++# check: a0 = result bits. Reads the accrued flags, compares both against
+++# the next row of the expected table, and records any mismatch:
+++#   s0 = number of failed cases, s1 = bitmask of failed cases, s2 = cases run
+++check:
+++    frflags a1                  # the flags the operation under test raised
+++    lw   t5, 0(s3)              # expected result
+++    lw   t6, 4(s3)              # expected flags
+++    bne  a0, t5, bad
+++    bne  a1, t6, bad
+++    j    next
+++bad:
+++    addi s0, s0, 1
+++    addi t5, zero, 1
+++    sll  t5, t5, s2
+++    or   s1, s1, t5
+++next:
+++    addi s3, s3, 8
+++    addi s2, s2, 1
+++    ret
+++
+++.data
+++consts:
+++    .float 2.5, -2.5, 3.5, 1.0
+++    .word 0x33800000            # 2^-24
+++    .float 3e9
+++    .word 0x7fc00000            # quiet NaN
+++expected:
+++    .word 0x00000002, 0x01        #  0: fcvt.w.s(2.5, rne) -> 2
+++    .word 0x00000002, 0x01        #  1: fcvt.w.s(2.5, rtz) -> 2
+++    .word 0x00000002, 0x01        #  2: fcvt.w.s(2.5, rdn) -> 2
+++    .word 0x00000003, 0x01        #  3: fcvt.w.s(2.5, rup) -> 3
+++    .word 0x00000003, 0x01        #  4: fcvt.w.s(2.5, rmm) -> 3
+++    .word 0xfffffffe, 0x01        #  5: fcvt.w.s(-2.5, rne) -> -2
+++    .word 0xfffffffe, 0x01        #  6: fcvt.w.s(-2.5, rtz) -> -2
+++    .word 0xfffffffd, 0x01        #  7: fcvt.w.s(-2.5, rdn) -> -3
+++    .word 0xfffffffe, 0x01        #  8: fcvt.w.s(-2.5, rup) -> -2
+++    .word 0xfffffffd, 0x01        #  9: fcvt.w.s(-2.5, rmm) -> -3
+++    .word 0x00000004, 0x01        # 10: fcvt.w.s(3.5, rne) -> 4
+++    .word 0x00000003, 0x01        # 11: fcvt.w.s(3.5, rtz) -> 3
+++    .word 0x00000003, 0x01        # 12: fcvt.w.s(3.5, rdn) -> 3
+++    .word 0x00000004, 0x01        # 13: fcvt.w.s(3.5, rup) -> 4
+++    .word 0x00000004, 0x01        # 14: fcvt.w.s(3.5, rmm) -> 4
+++    .word 0xfffffffe, 0x01        # 15: frm=rne, fcvt.w.s(-2.5) with no rm operand -> -2
+++    .word 0xfffffffe, 0x01        # 16: frm=rtz, fcvt.w.s(-2.5) with no rm operand -> -2
+++    .word 0xfffffffd, 0x01        # 17: frm=rdn, fcvt.w.s(-2.5) with no rm operand -> -3
+++    .word 0xfffffffe, 0x01        # 18: frm=rup, fcvt.w.s(-2.5) with no rm operand -> -2
+++    .word 0xfffffffd, 0x01        # 19: frm=rmm, fcvt.w.s(-2.5) with no rm operand -> -3
+++    .word 0x3f800000, 0x01        # 20: 1 + 2^-24 under rne: the tie goes to even, 1.0
+++    .word 0x3f800001, 0x01        # 21: 1 + 2^-24 under rmm: the tie goes away, 1.0000001
+++    .word 0x3f800000, 0x01        # 22: 1 + 2^-24 under rtz -> 1.0
+++    .word 0x3f800001, 0x01        # 23: 1 + 2^-24 under rup -> 1.0000001
+++    .word 0x00000000, 0x10        # 24: fcvt.wu.s(-2.5) -> 0, NV only (clipped, not inexact)
+++    .word 0x00000003, 0x01        # 25: fcvt.wu.s(2.5, rup) -> 3
+++    .word 0x7fffffff, 0x10        # 26: fcvt.w.s(NaN) -> INT_MAX, NV
+++    .word 0xffffffff, 0x10        # 27: fcvt.wu.s(NaN) -> UINT_MAX, NV
+++    .word 0x7fffffff, 0x10        # 28: fcvt.w.s(3e9) -> saturates at INT_MAX, NV
+++    .word 0x80000000, 0x10        # 29: fcvt.w.s(-3e9) -> saturates at INT_MIN, NV
+++    .word 0xb2d05e00, 0x00        # 30: fcvt.wu.s(3e9) -> 3000000000, exact
+++    .word 0x4b800000, 0x01        # 31: fcvt.s.w(2^24+1, rne) -> 2^24, NX
+++    .word 0x4b800001, 0x01        # 32: fcvt.s.w(2^24+1, rmm) -> 2^24+2, NX
+++    .word 0x4b800001, 0x01        # 33: fcvt.s.w(2^24+1, rup) -> 2^24+2, NX
+++    .word 0xbf800000, 0x00        # 34: fcvt.s.w(-1) -> -1.0, exact
+++    .word 0x4f800000, 0x01        # 35: fcvt.s.wu(0xffffffff, rne) -> 2^32, NX
+++    .word 0x4f7fffff, 0x01        # 36: fcvt.s.wu(0xffffffff, rtz) -> largest float below 2^32, NX
++
++--- /dev/null
+++++ review_v4/reference_review/tests/t2_nested_loops.s
++--- 
+++++ 
++@@ -0,0 +1,30 @@
+++# t2_nested_loops.s -- Lab Sheet 4. An inner loop of 3 iterations run 4 times.
+++# (Reconstructed from the sheet's description; the original file was not
+++# part of the handout. Branch outcomes and instruction count match.)
+++#   inner branch: T T N  T T N  T T N  T T N     (12 executions)
+++#   outer branch: T T T N                        ( 4 executions)
+++#   52 instructions retired, 16 branches
+++#   mispredicts: not-taken 11, btfn 5, 1bit 10, 2bit 7
+++#   cycles:      78, 66, 76, 70
+++# Prints 22  (4 x 3 from the inner counts, plus 4+3+2+1 from the outer).
+++
+++.text
+++.globl main
+++main:
+++    addi t0, zero, 4      # outer counter
+++    addi t2, zero, 0      # total
+++    addi t3, zero, 3      # inner trip count
+++outer:
+++    addi t1, zero, 0      # j = 0
+++inner:
+++    addi t1, t1, 1        # j++
+++    bne  t1, t3, inner    # backward: taken twice, then falls out
+++    add  t2, t2, t1       # total += 3
+++    add  t2, t2, t0       # total += outer counter
+++    addi t0, t0, -1
+++    bne  t0, zero, outer  # backward: taken three times
+++    mv   a0, t2
+++    addi a7, zero, 1
+++    ecall                 # print 22
+++    addi a7, zero, 10
+++    ecall                 # exit
++
++--- /dev/null
+++++ review_v4/reference_review/tests/t3_alternating.s
++--- 
+++++ 
++@@ -0,0 +1,30 @@
+++# t3_alternating.s -- Lab Sheet 4. A forward branch whose outcome alternates
+++# T N T N T N T N: the pattern no single-branch history can represent.
+++# (Reconstructed from the sheet's description; the original file was not
+++# part of the handout. Branch outcomes and instruction count match.)
+++#   forward branch : T N T N T N T N   (8 executions)
+++#   loop branch    : T T T T T T T N   (8 executions)
+++#   50 instructions retired, 16 branches, 4 jal
+++#   mispredicts: not-taken 11, btfn 5, 1bit 10, 2bit 10
+++#   cycles:      76, 64, 74, 74
+++# Prints 44: t3 counts odd iterations (4), t4 counts even ones (4) -> 4*10+4.
+++
+++.text
+++.globl main
+++main:
+++    addi t1, zero, 8      # loop bound (t0 = i starts at 0 from reset)
+++loop:
+++    andi t2, t0, 1        # t2 = i & 1
+++    beq  t2, zero, even   # FORWARD branch: taken when i is even
+++    addi t3, t3, 10       # odd iteration
+++    j    join
+++even:
+++    addi t4, t4, 1        # even iteration
+++join:
+++    addi t0, t0, 1        # i++
+++    bne  t0, t1, loop     # backward loop branch
+++    add  a0, t3, t4
+++    addi a7, zero, 1
+++    ecall                 # print 44
+++    addi a7, zero, 10
+++    ecall                 # exit
++
++--- /dev/null
+++++ review_v4/reference_review/tests/t3_special_values.s
++--- 
+++++ 
++@@ -0,0 +1,276 @@
+++# t3_special_values.s -- the special-value reference of Lab Sheet 5's
+++# appendix, one case at a time with each flag isolated, plus a few more.
+++# Self-checking: every case clears fflags, runs one operation, then compares
+++# the result bits AND the flags it raised against a table of expected values
+++# taken from the sheet / the RISC-V F specification.
+++#   s0 = number of failed cases (0 when everything is right; also printed)
+++#   s1 = bitmask of failed cases        s2 = number of cases run (29)
+++# The ten fclass results are left in t0-t4 and a2-a6 at the end.
+++
+++.text
+++.globl main
+++main:
+++    la   gp, consts
+++    flw  fs0, 0(gp)             # +0.0
+++    flw  fs1, 4(gp)             # 1.0
+++    flw  fs2, 8(gp)             # FLT_MAX
+++    flw  fs3, 12(gp)            # FLT_MIN (smallest normal)
+++    flw  fs4, 16(gp)            # smallest subnormal
+++    flw  fs5, 20(gp)            # +inf
+++    flw  fs6, 24(gp)            # quiet NaN
+++    flw  fs7, 28(gp)            # signalling NaN
+++    flw  fs8, 32(gp)            # -1.0
+++    flw  fs9, 36(gp)            # -0.0
+++    fneg.s fs10, fs5            # -inf
+++    fneg.s fs11, fs4            # -smallest subnormal
+++    la   s3, expected
+++
+++    # case  0: 0.0 / 0.0 -> canonical NaN, NV
+++    fsflags zero                # clear all flags
+++    fdiv.s ft0, fs0, fs0
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  1: 1.0 / 0.0 -> +inf, DZ
+++    fsflags zero                # clear all flags
+++    fdiv.s ft0, fs1, fs0
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  2: FLT_MAX + FLT_MAX -> +inf, OF NX
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs2, fs2
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  3: FLT_MIN * FLT_MIN -> +0, UF NX
+++    fsflags zero                # clear all flags
+++    fmul.s ft0, fs3, fs3
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  4: min subnormal * 1.0 -> itself, exact
+++    fsflags zero                # clear all flags
+++    fmul.s ft0, fs4, fs1
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  5: inf - inf -> canonical NaN, NV
+++    fsflags zero                # clear all flags
+++    fsub.s ft0, fs5, fs5
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  6: qNaN + 1.0 -> canonical NaN, quiet
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs6, fs1
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  7: sNaN + 1.0 -> canonical NaN, NV
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs7, fs1
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  8: sqrt(-1.0) -> canonical NaN, NV
+++    fsflags zero                # clear all flags
+++    fsqrt.s ft0, fs8
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  9: fmadd(inf, 0.0, qNaN) -> NaN, NV (RISC-V rule)
+++    fsflags zero                # clear all flags
+++    fmadd.s ft0, fs5, fs0, fs6
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 10: fmin(qNaN, 1.0) -> 1.0: a NaN never wins
+++    fsflags zero                # clear all flags
+++    fmin.s ft0, fs6, fs1
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 11: fmin(sNaN, 1.0) -> 1.0, NV
+++    fsflags zero                # clear all flags
+++    fmin.s ft0, fs7, fs1
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 12: fmin(qNaN, qNaN) -> canonical NaN
+++    fsflags zero                # clear all flags
+++    fmin.s ft0, fs6, fs6
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 13: fmin(-0.0, +0.0) -> -0.0
+++    fsflags zero                # clear all flags
+++    fmin.s ft0, fs9, fs0
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 14: fmax(-0.0, +0.0) -> +0.0
+++    fsflags zero                # clear all flags
+++    fmax.s ft0, fs9, fs0
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 15: feq(qNaN, qNaN) -> 0, quiet compare
+++    fsflags zero                # clear all flags
+++    feq.s a0, fs6, fs6
+++    jal  ra, check
+++
+++    # case 16: flt(qNaN, 1.0) -> 0, NV
+++    fsflags zero                # clear all flags
+++    flt.s a0, fs6, fs1
+++    jal  ra, check
+++
+++    # case 17: feq(sNaN, 1.0) -> 0, NV
+++    fsflags zero                # clear all flags
+++    feq.s a0, fs7, fs1
+++    jal  ra, check
+++
+++    # case 18: fneg(sNaN) -> 0xffa00000: a bit operation
+++    fsflags zero                # clear all flags
+++    fneg.s ft0, fs7
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 19: fle(1.0, sNaN) -> 0, NV
+++    fsflags zero                # clear all flags
+++    fle.s a0, fs1, fs7
+++    jal  ra, check
+++
+++    # case 20: feq(-0.0, +0.0) -> 1
+++    fsflags zero                # clear all flags
+++    feq.s a0, fs9, fs0
+++    jal  ra, check
+++
+++    # case 21: flt(-1.0, 1.0) -> 1
+++    fsflags zero                # clear all flags
+++    flt.s a0, fs8, fs1
+++    jal  ra, check
+++
+++    # case 22: fmax(1.0, -1.0) -> 1.0
+++    fsflags zero                # clear all flags
+++    fmax.s ft0, fs1, fs8
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 23: fabs(-1.0) -> 1.0
+++    fsflags zero                # clear all flags
+++    fabs.s ft0, fs8
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 24: fsgnj(1.0, -0.0) -> -1.0
+++    fsflags zero                # clear all flags
+++    fsgnj.s ft0, fs1, fs9
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 25: fsgnjx(-1.0, -0.0) -> 1.0
+++    fsflags zero                # clear all flags
+++    fsgnjx.s ft0, fs8, fs9
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 26: sqrt(-0.0) -> -0.0, exact
+++    fsflags zero                # clear all flags
+++    fsqrt.s ft0, fs9
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 27: inf * 0.0 -> canonical NaN, NV
+++    fsflags zero                # clear all flags
+++    fmul.s ft0, fs5, fs0
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 28: 1.0 / inf -> +0, exact
+++    fsflags zero                # clear all flags
+++    fdiv.s ft0, fs1, fs5
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # ---- fclass.s: one-hot class of each kind of value ------------------
+++    fclass.s t0, fs10           # -inf          -> 1 << 0
+++    fclass.s t1, fs8            # -normal       -> 1 << 1
+++    fclass.s t2, fs11           # -subnormal    -> 1 << 2
+++    fclass.s t3, fs9            # -0            -> 1 << 3
+++    fclass.s t4, fs0            # +0            -> 1 << 4
+++    fclass.s a2, fs4            # +subnormal    -> 1 << 5
+++    fclass.s a3, fs1            # +normal       -> 1 << 6
+++    fclass.s a4, fs5            # +inf          -> 1 << 7
+++    fclass.s a5, fs7            # signalling NaN-> 1 << 8
+++    fclass.s a6, fs6            # quiet NaN     -> 1 << 9
+++    fsflags zero                # leave fcsr clean: the cases above were deliberate
+++
+++    mv   a0, s0
+++    addi a7, zero, 1
+++    ecall                       # print the number of failed cases: 0
+++    addi a7, zero, 10
+++    ecall
+++
+++
+++# check: a0 = result bits. Reads the accrued flags, compares both against
+++# the next row of the expected table, and records any mismatch:
+++#   s0 = number of failed cases, s1 = bitmask of failed cases, s2 = cases run
+++check:
+++    frflags a1                  # the flags the operation under test raised
+++    lw   t5, 0(s3)              # expected result
+++    lw   t6, 4(s3)              # expected flags
+++    bne  a0, t5, bad
+++    bne  a1, t6, bad
+++    j    next
+++bad:
+++    addi s0, s0, 1
+++    addi t5, zero, 1
+++    sll  t5, t5, s2
+++    or   s1, s1, t5
+++next:
+++    addi s3, s3, 8
+++    addi s2, s2, 1
+++    ret
+++
+++.data
+++consts:
+++    .float 0.0, 1.0
+++    .word 0x7f7fffff            # FLT_MAX
+++    .word 0x00800000            # FLT_MIN
+++    .word 0x00000001            # smallest subnormal
+++    .word 0x7f800000            # +inf
+++    .word 0x7fc00000            # canonical (quiet) NaN
+++    .word 0x7fa00000            # a signalling NaN: no decimal literal denotes one
+++    .float -1.0
+++    .word 0x80000000            # -0.0
+++expected:
+++    .word 0x7fc00000, 0x10        #  0: 0.0 / 0.0 -> canonical NaN, NV
+++    .word 0x7f800000, 0x08        #  1: 1.0 / 0.0 -> +inf, DZ
+++    .word 0x7f800000, 0x05        #  2: FLT_MAX + FLT_MAX -> +inf, OF NX
+++    .word 0x00000000, 0x03        #  3: FLT_MIN * FLT_MIN -> +0, UF NX
+++    .word 0x00000001, 0x00        #  4: min subnormal * 1.0 -> itself, exact
+++    .word 0x7fc00000, 0x10        #  5: inf - inf -> canonical NaN, NV
+++    .word 0x7fc00000, 0x00        #  6: qNaN + 1.0 -> canonical NaN, quiet
+++    .word 0x7fc00000, 0x10        #  7: sNaN + 1.0 -> canonical NaN, NV
+++    .word 0x7fc00000, 0x10        #  8: sqrt(-1.0) -> canonical NaN, NV
+++    .word 0x7fc00000, 0x10        #  9: fmadd(inf, 0.0, qNaN) -> NaN, NV (RISC-V rule)
+++    .word 0x3f800000, 0x00        # 10: fmin(qNaN, 1.0) -> 1.0: a NaN never wins
+++    .word 0x3f800000, 0x10        # 11: fmin(sNaN, 1.0) -> 1.0, NV
+++    .word 0x7fc00000, 0x00        # 12: fmin(qNaN, qNaN) -> canonical NaN
+++    .word 0x80000000, 0x00        # 13: fmin(-0.0, +0.0) -> -0.0
+++    .word 0x00000000, 0x00        # 14: fmax(-0.0, +0.0) -> +0.0
+++    .word 0x00000000, 0x00        # 15: feq(qNaN, qNaN) -> 0, quiet compare
+++    .word 0x00000000, 0x10        # 16: flt(qNaN, 1.0) -> 0, NV
+++    .word 0x00000000, 0x10        # 17: feq(sNaN, 1.0) -> 0, NV
+++    .word 0xffa00000, 0x00        # 18: fneg(sNaN) -> 0xffa00000: a bit operation
+++    .word 0x00000000, 0x10        # 19: fle(1.0, sNaN) -> 0, NV
+++    .word 0x00000001, 0x00        # 20: feq(-0.0, +0.0) -> 1
+++    .word 0x00000001, 0x00        # 21: flt(-1.0, 1.0) -> 1
+++    .word 0x3f800000, 0x00        # 22: fmax(1.0, -1.0) -> 1.0
+++    .word 0x3f800000, 0x00        # 23: fabs(-1.0) -> 1.0
+++    .word 0xbf800000, 0x00        # 24: fsgnj(1.0, -0.0) -> -1.0
+++    .word 0x3f800000, 0x00        # 25: fsgnjx(-1.0, -0.0) -> 1.0
+++    .word 0x80000000, 0x00        # 26: sqrt(-0.0) -> -0.0, exact
+++    .word 0x7fc00000, 0x10        # 27: inf * 0.0 -> canonical NaN, NV
+++    .word 0x00000000, 0x00        # 28: 1.0 / inf -> +0, exact
++
++--- /dev/null
+++++ review_v4/reference_review/tests/t4_calls.s
++--- 
+++++ 
++@@ -0,0 +1,41 @@
+++# t4_calls.s -- calls and returns. jal is redirected in IF and costs nothing;
+++# jalr (every `ret`) is never predicted and costs 2 cycles, whatever the
+++# predictor. The stack reloads give load-use stalls.
+++# (Lab Sheet 4's own t4_calls.s was not part of the handout; this is a
+++# stand-in written for this simulator, so the sheet's 219-instruction figures
+++# do not apply to it.)
+++# Prints 63:  sum over i = 6..1 of (2i + i).
+++
+++.text
+++.globl main
+++main:
+++    li   sp, 0x8000       # stack top
+++    addi s0, zero, 0      # accumulator
+++    addi s1, zero, 6      # loop counter
+++loop:
+++    mv   a0, s1
+++    jal  ra, f            # call f(i) -> a0 = 3i
+++    add  s0, s0, a0
+++    addi s1, s1, -1
+++    bne  s1, zero, loop
+++    mv   a0, s0
+++    addi a7, zero, 1
+++    ecall                 # print 63
+++    addi a7, zero, 10
+++    ecall                 # exit
+++
+++# f(x) = twice(x) + x. Not a leaf: saves ra and its argument on the stack.
+++f:
+++    addi sp, sp, -8
+++    sw   ra, 4(sp)
+++    sw   a0, 0(sp)
+++    jal  ra, twice        # a0 = 2x
+++    lw   t0, 0(sp)        # reload x
+++    add  a0, a0, t0       # load-use              -> a0 = 3x
+++    lw   ra, 4(sp)
+++    addi sp, sp, 8
+++    ret
+++
+++twice:
+++    slli a0, a0, 1
+++    ret
++
++--- /dev/null
+++++ review_v4/reference_review/tests/t4_fp_program.s
++--- 
+++++ 
++@@ -0,0 +1,80 @@
+++# t4_fp_program.s -- three small FP kernels. Each result is scaled by 1000
+++# and converted to an integer for printing, so the program prints
+++#     12000014141000
+++# i.e. 120000 (a dot product of 120), 1414 (Newton's method for sqrt(2),
+++# 1.4142135) and 1000 (a Horner evaluation giving 1.0).
+++# FP code is dependence-heavy: every instruction of the Newton and Horner
+++# chains consumes the previous result, which is why forwarding matters more
+++# here than anywhere else.
+++# (Lab Sheet 5's own t4_fp_program.s was not part of the handout; this
+++# stand-in computes the same three results and prints the same string, but
+++# its instruction and cycle counts are its own.)
+++
+++.text
+++.globl main
+++main:
+++    la   s0, consts
+++    flw  fs0, 0(s0)             # 1000.0
+++
+++    # ---- kernel 1: dot product of two 8-element vectors -> 120.0 --------
+++    la   a0, vec_a
+++    la   a1, vec_b
+++    addi t0, zero, 8
+++    fmv.w.x fa0, zero           # acc = 0.0
+++dot:
+++    flw  ft0, 0(a0)
+++    flw  ft1, 0(a1)
+++    fmadd.s fa0, ft0, ft1, fa0  # acc += a[i] * b[i]   (load-use on ft1)
+++    addi a0, a0, 4
+++    addi a1, a1, 4
+++    addi t0, t0, -1
+++    bne  t0, zero, dot
+++    fmul.s ft2, fa0, fs0
+++    fcvt.w.s a0, ft2
+++    addi a7, zero, 1
+++    ecall                       # print 120000
+++
+++    # ---- kernel 2: Newton's method, x <- 0.5 * (x + 2/x) -> sqrt(2) ----
+++    flw  fs1, 4(s0)             # 2.0
+++    flw  fs2, 8(s0)             # 0.5
+++    fmv.s fa1, fs1              # x0 = 2.0
+++    addi t0, zero, 6
+++newton:
+++    fdiv.s ft0, fs1, fa1        # 2 / x
+++    fadd.s ft0, ft0, fa1        # x + 2/x
+++    fmul.s fa1, ft0, fs2        # * 0.5
+++    addi t0, t0, -1
+++    bne  t0, zero, newton
+++    fmul.s ft2, fa1, fs0
+++    fcvt.w.s a0, ft2
+++    addi a7, zero, 1
+++    ecall                       # print 1414
+++
+++    # ---- kernel 3: Horner, p(x) = 2x^3 - 3x^2 + x + 1 at x = 1 -> 1.0 --
+++    la   a2, poly
+++    flw  fa3, 12(s0)            # x = 1.0
+++    flw  fa2, 0(a2)             # acc = leading coefficient
+++    addi t0, zero, 3
+++horner:
+++    addi a2, a2, 4
+++    flw  ft0, 0(a2)
+++    fmadd.s fa2, fa2, fa3, ft0  # acc = acc * x + c[i]
+++    addi t0, t0, -1
+++    bne  t0, zero, horner
+++    fmul.s ft2, fa2, fs0
+++    fcvt.w.s a0, ft2
+++    addi a7, zero, 1
+++    ecall                       # print 1000
+++
+++    addi a7, zero, 10
+++    ecall
+++
+++.data
+++consts:
+++    .float 1000.0, 2.0, 0.5, 1.0
+++vec_a:
+++    .float 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0
+++vec_b:
+++    .float 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0
+++poly:
+++    .float 2.0, -3.0, 1.0, 1.0
++
++--- /dev/null
+++++ review_v4/reference_review/tests/t5_precise_exit.s
++--- 
+++++ 
++@@ -0,0 +1,25 @@
+++# t5_precise_exit.s -- precise state at exit.
+++# The instructions that follow the final ecall are fetched, decoded and even
+++# executed in EX before the ecall reaches WB and stops the machine. They must
+++# leave no trace: no register write, no memory write, and no fcsr flag --
+++# fcsr is written in EX, so the pipeline has to put it back.
+++# Prints 7. The oracle ends with fcsr = 0 and the word at `cell` still 7.
+++
+++.text
+++.globl main
+++main:
+++    la   gp, cell
+++    lw   a0, 0(gp)        # a0 = 7
+++    addi a7, zero, 1
+++    ecall                 # print 7
+++    addi a7, zero, 10
+++    ecall                 # exit -- nothing below may take effect
+++    fdiv.s ft0, ft1, ft1  # 0.0 / 0.0 would raise NV in EX
+++    sw   zero, 0(gp)      # would overwrite the 7
+++    addi a0, zero, 99     # would change a0
+++    fsqrt.s ft2, ft0
+++    jal  zero, main
+++
+++.data
+++cell:
+++    .word 7
++
++--- /dev/null
+++++ review_v4/tests/m_ext.s
++--- 
+++++ 
++@@ -0,0 +1,36 @@
+++# m_ext.s -- the RV32M extension, including the two defined corner cases of
+++# division (by zero, and INT_MIN / -1). No pipeline change was needed for any
+++# of these instructions: they arrive through the ISA registry.
+++# Prints 42.
+++
+++.text
+++.globl main
+++main:
+++    addi t0, zero, 6
+++    addi t1, zero, 7
+++    mul  s0, t0, t1       # 42
+++    addi t2, zero, -3
+++    mul  s1, t0, t2       # -18            = 0xffffffee
+++    li   t3, 0x7fffffff
+++    mulh   s2, t3, t3     # high(0x7fffffff^2)        = 0x3fffffff
+++    mulhu  s3, t2, t2     # high(0xfffffffd^2)        = 0xfffffffa
+++    mulhsu s4, t2, t3     # high(-3 * 0x7fffffff)     = 0xfffffffe
+++    addi t4, zero, 100
+++    div  s5, t4, t1       # 14
+++    rem  s6, t4, t1       # 2
+++    div  s7, t4, t2       # -33            = 0xffffffdf
+++    rem  s8, t4, t2       # 1   (sign follows the dividend)
+++    divu s9, t2, t1       # 0xfffffffd / 7 = 0x24924924
+++    remu s10, t2, t1      # 0xfffffffd % 7 = 1
+++    div  s11, t4, zero    # divide by zero -> all ones
+++    rem  a1, t4, zero     # ... and the remainder is the dividend: 100
+++    li   t5, 0x80000000
+++    addi t6, zero, -1
+++    div  a2, t5, t6       # overflow: INT_MIN / -1 = INT_MIN
+++    rem  a3, t5, t6       # ... remainder 0
+++    divu a4, t4, zero     # 0xffffffff
+++    mv   a0, s0
+++    addi a7, zero, 1
+++    ecall                 # print 42
+++    addi a7, zero, 10
+++    ecall
++
++--- /dev/null
+++++ review_v4/tests/t1_fp_arith.s
++--- 
+++++ 
++@@ -0,0 +1,47 @@
+++# t1_fp_arith.s -- loads, stores, moves and the arithmetic instructions.
+++# FP dependences are handled by exactly the Lab 3 machinery: the
+++# fadd -> fmul pair forwards from EX/MEM, and flw -> fmul is the program's
+++# single load-use stall.
+++# (Lab Sheet 5's own test programs were not part of the handout; this is a
+++# stand-in written for this simulator, so the sheet's cycle counts do not
+++# apply to it.)
+++# Prints 14.
+++
+++.text
+++.globl main
+++main:
+++    la   a0, vals
+++    flw  fs1, 0(a0)             # 1.5
+++    flw  fs2, 4(a0)             # 2.25
+++    fadd.s fs0, fs1, fs2        # 3.75        produces fs0
+++    fmul.s fs3, fs0, fs0        # 14.0625     consumes fs0 one instruction later
+++    flw  fs4, 8(a0)             # 3.0
+++    fmul.s fs5, fs4, fs4        # 9.0         LOAD-USE: one stall, then MEM/WB
+++    fsub.s fs6, fs5, fs1        # 7.5
+++    fdiv.s fs7, fs6, fs4        # 2.5
+++    fsqrt.s fs8, fs5            # 3.0
+++    fmadd.s fs9, fs1, fs2, fs4  # 1.5*2.25 + 3.0 = 6.375   (three sources)
+++    fmsub.s fs10, fs1, fs2, fs4 # 1.5*2.25 - 3.0 = 0.375
+++    fnmsub.s fs11, fs1, fs2, fs4 # -(1.5*2.25) + 3.0 = -0.375
+++    fnmadd.s ft8, fs1, fs2, fs4  # -(1.5*2.25) - 3.0 = -6.375
+++    fdiv.s ft0, fs1, fs4        # 0.5: exact
+++    fdiv.s ft1, fs2, fs4        # 0.75: exact
+++    fdiv.s ft2, fs4, fs1        # 2.0: exact
+++    fdiv.s ft3, fs1, fs0        # 1.5/3.75 = 0.4: INEXACT -> NX
+++    fmv.s  ft4, fs9             # 6.375
+++    fneg.s ft5, fs9             # -6.375
+++    fabs.s ft6, ft5             # 6.375
+++    fsw  fs3, 12(a0)            # store 14.0625 ...
+++    lw   t0, 12(a0)             # ... and read its bits back as an integer
+++    fmv.x.w t1, fs9             # raw bits of 6.375
+++    fmv.w.x ft7, t0             # and back into the f file
+++    fcvt.w.s a0, fs3, rtz       # 14 (inexact, but NX is already set)
+++    addi a7, zero, 1
+++    ecall                       # print 14
+++    addi a7, zero, 10
+++    ecall
+++
+++.data
+++vals:
+++    .float 1.5, 2.25, 3.0
+++    .word 0
++
++--- /dev/null
+++++ review_v4/tests/t2_conversions.s
++--- 
+++++ 
++@@ -0,0 +1,301 @@
+++# t2_conversions.s -- conversions and rounding. Exercises every rounding
+++# mode both statically (the rm operand) and dynamically (fcsr.frm set with
+++# fsrm, then an instruction with no rm operand), the saturating out-of-range
+++# cases, and the round-to-nearest-max-magnitude tie.
+++# Self-checking, exactly like t3_special_values.s:
+++#   s0 = number of failed cases (0 when everything is right; also printed)
+++#   s1 = bitmask of failed cases (cases 0-31)   s2 = number of cases run (37)
+++
+++.text
+++.globl main
+++main:
+++    la   gp, consts
+++    flw  fs0, 0(gp)             # 2.5
+++    flw  fs1, 4(gp)             # -2.5
+++    flw  fs2, 8(gp)             # 3.5
+++    flw  fs3, 12(gp)            # 1.0
+++    flw  fs4, 16(gp)            # 2^-24: half an ulp of 1.0
+++    flw  fs5, 20(gp)            # 3e9: too big for int32, fits uint32
+++    flw  fs6, 24(gp)            # quiet NaN
+++    li   s4, 16777217           # 2^24 + 1: needs 25 significant bits
+++    addi s5, zero, -1           # 0xffffffff
+++    la   s3, expected
+++
+++    # case  0: fcvt.w.s(2.5, rne) -> 2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs0, rne
+++    jal  ra, check
+++
+++    # case  1: fcvt.w.s(2.5, rtz) -> 2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs0, rtz
+++    jal  ra, check
+++
+++    # case  2: fcvt.w.s(2.5, rdn) -> 2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs0, rdn
+++    jal  ra, check
+++
+++    # case  3: fcvt.w.s(2.5, rup) -> 3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs0, rup
+++    jal  ra, check
+++
+++    # case  4: fcvt.w.s(2.5, rmm) -> 3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs0, rmm
+++    jal  ra, check
+++
+++    # case  5: fcvt.w.s(-2.5, rne) -> -2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs1, rne
+++    jal  ra, check
+++
+++    # case  6: fcvt.w.s(-2.5, rtz) -> -2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs1, rtz
+++    jal  ra, check
+++
+++    # case  7: fcvt.w.s(-2.5, rdn) -> -3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs1, rdn
+++    jal  ra, check
+++
+++    # case  8: fcvt.w.s(-2.5, rup) -> -2
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs1, rup
+++    jal  ra, check
+++
+++    # case  9: fcvt.w.s(-2.5, rmm) -> -3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs1, rmm
+++    jal  ra, check
+++
+++    # case 10: fcvt.w.s(3.5, rne) -> 4
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs2, rne
+++    jal  ra, check
+++
+++    # case 11: fcvt.w.s(3.5, rtz) -> 3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs2, rtz
+++    jal  ra, check
+++
+++    # case 12: fcvt.w.s(3.5, rdn) -> 3
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs2, rdn
+++    jal  ra, check
+++
+++    # case 13: fcvt.w.s(3.5, rup) -> 4
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs2, rup
+++    jal  ra, check
+++
+++    # case 14: fcvt.w.s(3.5, rmm) -> 4
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs2, rmm
+++    jal  ra, check
+++
+++    # case 15: frm=rne, fcvt.w.s(-2.5) with no rm operand -> -2
+++    fsflags zero                # clear all flags
+++    addi t0, zero, 0
+++    fsrm t0
+++    fcvt.w.s a0, fs1
+++    jal  ra, check
+++
+++    # case 16: frm=rtz, fcvt.w.s(-2.5) with no rm operand -> -2
+++    fsflags zero                # clear all flags
+++    addi t0, zero, 1
+++    fsrm t0
+++    fcvt.w.s a0, fs1
+++    jal  ra, check
+++
+++    # case 17: frm=rdn, fcvt.w.s(-2.5) with no rm operand -> -3
+++    fsflags zero                # clear all flags
+++    addi t0, zero, 2
+++    fsrm t0
+++    fcvt.w.s a0, fs1
+++    jal  ra, check
+++
+++    # case 18: frm=rup, fcvt.w.s(-2.5) with no rm operand -> -2
+++    fsflags zero                # clear all flags
+++    addi t0, zero, 3
+++    fsrm t0
+++    fcvt.w.s a0, fs1
+++    jal  ra, check
+++
+++    # case 19: frm=rmm, fcvt.w.s(-2.5) with no rm operand -> -3
+++    fsflags zero                # clear all flags
+++    addi t0, zero, 4
+++    fsrm t0
+++    fcvt.w.s a0, fs1
+++    jal  ra, check
+++
+++    # case 20: 1 + 2^-24 under rne: the tie goes to even, 1.0
+++    fsflags zero                # clear all flags
+++    fsrm zero                   # back to rne
+++    fadd.s ft0, fs3, fs4, rne
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 21: 1 + 2^-24 under rmm: the tie goes away, 1.0000001
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs3, fs4, rmm
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 22: 1 + 2^-24 under rtz -> 1.0
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs3, fs4, rtz
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 23: 1 + 2^-24 under rup -> 1.0000001
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs3, fs4, rup
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 24: fcvt.wu.s(-2.5) -> 0, NV only (clipped, not inexact)
+++    fsflags zero                # clear all flags
+++    fcvt.wu.s a0, fs1, rne
+++    jal  ra, check
+++
+++    # case 25: fcvt.wu.s(2.5, rup) -> 3
+++    fsflags zero                # clear all flags
+++    fcvt.wu.s a0, fs0, rup
+++    jal  ra, check
+++
+++    # case 26: fcvt.w.s(NaN) -> INT_MAX, NV
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs6
+++    jal  ra, check
+++
+++    # case 27: fcvt.wu.s(NaN) -> UINT_MAX, NV
+++    fsflags zero                # clear all flags
+++    fcvt.wu.s a0, fs6
+++    jal  ra, check
+++
+++    # case 28: fcvt.w.s(3e9) -> saturates at INT_MAX, NV
+++    fsflags zero                # clear all flags
+++    fcvt.w.s a0, fs5
+++    jal  ra, check
+++
+++    # case 29: fcvt.w.s(-3e9) -> saturates at INT_MIN, NV
+++    fsflags zero                # clear all flags
+++    fneg.s ft1, fs5
+++    fcvt.w.s a0, ft1
+++    jal  ra, check
+++
+++    # case 30: fcvt.wu.s(3e9) -> 3000000000, exact
+++    fsflags zero                # clear all flags
+++    fcvt.wu.s a0, fs5
+++    jal  ra, check
+++
+++    # case 31: fcvt.s.w(2^24+1, rne) -> 2^24, NX
+++    fsflags zero                # clear all flags
+++    fcvt.s.w ft0, s4, rne
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 32: fcvt.s.w(2^24+1, rmm) -> 2^24+2, NX
+++    fsflags zero                # clear all flags
+++    fcvt.s.w ft0, s4, rmm
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 33: fcvt.s.w(2^24+1, rup) -> 2^24+2, NX
+++    fsflags zero                # clear all flags
+++    fcvt.s.w ft0, s4, rup
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 34: fcvt.s.w(-1) -> -1.0, exact
+++    fsflags zero                # clear all flags
+++    fcvt.s.w ft0, s5
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 35: fcvt.s.wu(0xffffffff, rne) -> 2^32, NX
+++    fsflags zero                # clear all flags
+++    fcvt.s.wu ft0, s5, rne
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 36: fcvt.s.wu(0xffffffff, rtz) -> largest float below 2^32, NX
+++    fsflags zero                # clear all flags
+++    fcvt.s.wu ft0, s5, rtz
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    mv   a0, s0
+++    addi a7, zero, 1
+++    ecall                       # print the number of failed cases: 0
+++    addi a7, zero, 10
+++    ecall
+++
+++
+++# check: a0 = result bits. Reads the accrued flags, compares both against
+++# the next row of the expected table, and records any mismatch:
+++#   s0 = number of failed cases, s1 = bitmask of failed cases, s2 = cases run
+++check:
+++    frflags a1                  # the flags the operation under test raised
+++    lw   t5, 0(s3)              # expected result
+++    lw   t6, 4(s3)              # expected flags
+++    bne  a0, t5, bad
+++    bne  a1, t6, bad
+++    j    next
+++bad:
+++    addi s0, s0, 1
+++    addi t5, zero, 1
+++    sll  t5, t5, s2
+++    or   s1, s1, t5
+++next:
+++    addi s3, s3, 8
+++    addi s2, s2, 1
+++    ret
+++
+++.data
+++consts:
+++    .float 2.5, -2.5, 3.5, 1.0
+++    .word 0x33800000            # 2^-24
+++    .float 3e9
+++    .word 0x7fc00000            # quiet NaN
+++expected:
+++    .word 0x00000002, 0x01        #  0: fcvt.w.s(2.5, rne) -> 2
+++    .word 0x00000002, 0x01        #  1: fcvt.w.s(2.5, rtz) -> 2
+++    .word 0x00000002, 0x01        #  2: fcvt.w.s(2.5, rdn) -> 2
+++    .word 0x00000003, 0x01        #  3: fcvt.w.s(2.5, rup) -> 3
+++    .word 0x00000003, 0x01        #  4: fcvt.w.s(2.5, rmm) -> 3
+++    .word 0xfffffffe, 0x01        #  5: fcvt.w.s(-2.5, rne) -> -2
+++    .word 0xfffffffe, 0x01        #  6: fcvt.w.s(-2.5, rtz) -> -2
+++    .word 0xfffffffd, 0x01        #  7: fcvt.w.s(-2.5, rdn) -> -3
+++    .word 0xfffffffe, 0x01        #  8: fcvt.w.s(-2.5, rup) -> -2
+++    .word 0xfffffffd, 0x01        #  9: fcvt.w.s(-2.5, rmm) -> -3
+++    .word 0x00000004, 0x01        # 10: fcvt.w.s(3.5, rne) -> 4
+++    .word 0x00000003, 0x01        # 11: fcvt.w.s(3.5, rtz) -> 3
+++    .word 0x00000003, 0x01        # 12: fcvt.w.s(3.5, rdn) -> 3
+++    .word 0x00000004, 0x01        # 13: fcvt.w.s(3.5, rup) -> 4
+++    .word 0x00000004, 0x01        # 14: fcvt.w.s(3.5, rmm) -> 4
+++    .word 0xfffffffe, 0x01        # 15: frm=rne, fcvt.w.s(-2.5) with no rm operand -> -2
+++    .word 0xfffffffe, 0x01        # 16: frm=rtz, fcvt.w.s(-2.5) with no rm operand -> -2
+++    .word 0xfffffffd, 0x01        # 17: frm=rdn, fcvt.w.s(-2.5) with no rm operand -> -3
+++    .word 0xfffffffe, 0x01        # 18: frm=rup, fcvt.w.s(-2.5) with no rm operand -> -2
+++    .word 0xfffffffd, 0x01        # 19: frm=rmm, fcvt.w.s(-2.5) with no rm operand -> -3
+++    .word 0x3f800000, 0x01        # 20: 1 + 2^-24 under rne: the tie goes to even, 1.0
+++    .word 0x3f800001, 0x01        # 21: 1 + 2^-24 under rmm: the tie goes away, 1.0000001
+++    .word 0x3f800000, 0x01        # 22: 1 + 2^-24 under rtz -> 1.0
+++    .word 0x3f800001, 0x01        # 23: 1 + 2^-24 under rup -> 1.0000001
+++    .word 0x00000000, 0x10        # 24: fcvt.wu.s(-2.5) -> 0, NV only (clipped, not inexact)
+++    .word 0x00000003, 0x01        # 25: fcvt.wu.s(2.5, rup) -> 3
+++    .word 0x7fffffff, 0x10        # 26: fcvt.w.s(NaN) -> INT_MAX, NV
+++    .word 0xffffffff, 0x10        # 27: fcvt.wu.s(NaN) -> UINT_MAX, NV
+++    .word 0x7fffffff, 0x10        # 28: fcvt.w.s(3e9) -> saturates at INT_MAX, NV
+++    .word 0x80000000, 0x10        # 29: fcvt.w.s(-3e9) -> saturates at INT_MIN, NV
+++    .word 0xb2d05e00, 0x00        # 30: fcvt.wu.s(3e9) -> 3000000000, exact
+++    .word 0x4b800000, 0x01        # 31: fcvt.s.w(2^24+1, rne) -> 2^24, NX
+++    .word 0x4b800001, 0x01        # 32: fcvt.s.w(2^24+1, rmm) -> 2^24+2, NX
+++    .word 0x4b800001, 0x01        # 33: fcvt.s.w(2^24+1, rup) -> 2^24+2, NX
+++    .word 0xbf800000, 0x00        # 34: fcvt.s.w(-1) -> -1.0, exact
+++    .word 0x4f800000, 0x01        # 35: fcvt.s.wu(0xffffffff, rne) -> 2^32, NX
+++    .word 0x4f7fffff, 0x01        # 36: fcvt.s.wu(0xffffffff, rtz) -> largest float below 2^32, NX
++
++--- /dev/null
+++++ review_v4/tests/t3_special_values.s
++--- 
+++++ 
++@@ -0,0 +1,276 @@
+++# t3_special_values.s -- the special-value reference of Lab Sheet 5's
+++# appendix, one case at a time with each flag isolated, plus a few more.
+++# Self-checking: every case clears fflags, runs one operation, then compares
+++# the result bits AND the flags it raised against a table of expected values
+++# taken from the sheet / the RISC-V F specification.
+++#   s0 = number of failed cases (0 when everything is right; also printed)
+++#   s1 = bitmask of failed cases        s2 = number of cases run (29)
+++# The ten fclass results are left in t0-t4 and a2-a6 at the end.
+++
+++.text
+++.globl main
+++main:
+++    la   gp, consts
+++    flw  fs0, 0(gp)             # +0.0
+++    flw  fs1, 4(gp)             # 1.0
+++    flw  fs2, 8(gp)             # FLT_MAX
+++    flw  fs3, 12(gp)            # FLT_MIN (smallest normal)
+++    flw  fs4, 16(gp)            # smallest subnormal
+++    flw  fs5, 20(gp)            # +inf
+++    flw  fs6, 24(gp)            # quiet NaN
+++    flw  fs7, 28(gp)            # signalling NaN
+++    flw  fs8, 32(gp)            # -1.0
+++    flw  fs9, 36(gp)            # -0.0
+++    fneg.s fs10, fs5            # -inf
+++    fneg.s fs11, fs4            # -smallest subnormal
+++    la   s3, expected
+++
+++    # case  0: 0.0 / 0.0 -> canonical NaN, NV
+++    fsflags zero                # clear all flags
+++    fdiv.s ft0, fs0, fs0
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  1: 1.0 / 0.0 -> +inf, DZ
+++    fsflags zero                # clear all flags
+++    fdiv.s ft0, fs1, fs0
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  2: FLT_MAX + FLT_MAX -> +inf, OF NX
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs2, fs2
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  3: FLT_MIN * FLT_MIN -> +0, UF NX
+++    fsflags zero                # clear all flags
+++    fmul.s ft0, fs3, fs3
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  4: min subnormal * 1.0 -> itself, exact
+++    fsflags zero                # clear all flags
+++    fmul.s ft0, fs4, fs1
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  5: inf - inf -> canonical NaN, NV
+++    fsflags zero                # clear all flags
+++    fsub.s ft0, fs5, fs5
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  6: qNaN + 1.0 -> canonical NaN, quiet
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs6, fs1
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  7: sNaN + 1.0 -> canonical NaN, NV
+++    fsflags zero                # clear all flags
+++    fadd.s ft0, fs7, fs1
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  8: sqrt(-1.0) -> canonical NaN, NV
+++    fsflags zero                # clear all flags
+++    fsqrt.s ft0, fs8
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case  9: fmadd(inf, 0.0, qNaN) -> NaN, NV (RISC-V rule)
+++    fsflags zero                # clear all flags
+++    fmadd.s ft0, fs5, fs0, fs6
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 10: fmin(qNaN, 1.0) -> 1.0: a NaN never wins
+++    fsflags zero                # clear all flags
+++    fmin.s ft0, fs6, fs1
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 11: fmin(sNaN, 1.0) -> 1.0, NV
+++    fsflags zero                # clear all flags
+++    fmin.s ft0, fs7, fs1
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 12: fmin(qNaN, qNaN) -> canonical NaN
+++    fsflags zero                # clear all flags
+++    fmin.s ft0, fs6, fs6
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 13: fmin(-0.0, +0.0) -> -0.0
+++    fsflags zero                # clear all flags
+++    fmin.s ft0, fs9, fs0
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 14: fmax(-0.0, +0.0) -> +0.0
+++    fsflags zero                # clear all flags
+++    fmax.s ft0, fs9, fs0
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 15: feq(qNaN, qNaN) -> 0, quiet compare
+++    fsflags zero                # clear all flags
+++    feq.s a0, fs6, fs6
+++    jal  ra, check
+++
+++    # case 16: flt(qNaN, 1.0) -> 0, NV
+++    fsflags zero                # clear all flags
+++    flt.s a0, fs6, fs1
+++    jal  ra, check
+++
+++    # case 17: feq(sNaN, 1.0) -> 0, NV
+++    fsflags zero                # clear all flags
+++    feq.s a0, fs7, fs1
+++    jal  ra, check
+++
+++    # case 18: fneg(sNaN) -> 0xffa00000: a bit operation
+++    fsflags zero                # clear all flags
+++    fneg.s ft0, fs7
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 19: fle(1.0, sNaN) -> 0, NV
+++    fsflags zero                # clear all flags
+++    fle.s a0, fs1, fs7
+++    jal  ra, check
+++
+++    # case 20: feq(-0.0, +0.0) -> 1
+++    fsflags zero                # clear all flags
+++    feq.s a0, fs9, fs0
+++    jal  ra, check
+++
+++    # case 21: flt(-1.0, 1.0) -> 1
+++    fsflags zero                # clear all flags
+++    flt.s a0, fs8, fs1
+++    jal  ra, check
+++
+++    # case 22: fmax(1.0, -1.0) -> 1.0
+++    fsflags zero                # clear all flags
+++    fmax.s ft0, fs1, fs8
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 23: fabs(-1.0) -> 1.0
+++    fsflags zero                # clear all flags
+++    fabs.s ft0, fs8
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 24: fsgnj(1.0, -0.0) -> -1.0
+++    fsflags zero                # clear all flags
+++    fsgnj.s ft0, fs1, fs9
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 25: fsgnjx(-1.0, -0.0) -> 1.0
+++    fsflags zero                # clear all flags
+++    fsgnjx.s ft0, fs8, fs9
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 26: sqrt(-0.0) -> -0.0, exact
+++    fsflags zero                # clear all flags
+++    fsqrt.s ft0, fs9
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 27: inf * 0.0 -> canonical NaN, NV
+++    fsflags zero                # clear all flags
+++    fmul.s ft0, fs5, fs0
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # case 28: 1.0 / inf -> +0, exact
+++    fsflags zero                # clear all flags
+++    fdiv.s ft0, fs1, fs5
+++    fmv.x.w a0, ft0
+++    jal  ra, check
+++
+++    # ---- fclass.s: one-hot class of each kind of value ------------------
+++    fclass.s t0, fs10           # -inf          -> 1 << 0
+++    fclass.s t1, fs8            # -normal       -> 1 << 1
+++    fclass.s t2, fs11           # -subnormal    -> 1 << 2
+++    fclass.s t3, fs9            # -0            -> 1 << 3
+++    fclass.s t4, fs0            # +0            -> 1 << 4
+++    fclass.s a2, fs4            # +subnormal    -> 1 << 5
+++    fclass.s a3, fs1            # +normal       -> 1 << 6
+++    fclass.s a4, fs5            # +inf          -> 1 << 7
+++    fclass.s a5, fs7            # signalling NaN-> 1 << 8
+++    fclass.s a6, fs6            # quiet NaN     -> 1 << 9
+++    fsflags zero                # leave fcsr clean: the cases above were deliberate
+++
+++    mv   a0, s0
+++    addi a7, zero, 1
+++    ecall                       # print the number of failed cases: 0
+++    addi a7, zero, 10
+++    ecall
+++
+++
+++# check: a0 = result bits. Reads the accrued flags, compares both against
+++# the next row of the expected table, and records any mismatch:
+++#   s0 = number of failed cases, s1 = bitmask of failed cases, s2 = cases run
+++check:
+++    frflags a1                  # the flags the operation under test raised
+++    lw   t5, 0(s3)              # expected result
+++    lw   t6, 4(s3)              # expected flags
+++    bne  a0, t5, bad
+++    bne  a1, t6, bad
+++    j    next
+++bad:
+++    addi s0, s0, 1
+++    addi t5, zero, 1
+++    sll  t5, t5, s2
+++    or   s1, s1, t5
+++next:
+++    addi s3, s3, 8
+++    addi s2, s2, 1
+++    ret
+++
+++.data
+++consts:
+++    .float 0.0, 1.0
+++    .word 0x7f7fffff            # FLT_MAX
+++    .word 0x00800000            # FLT_MIN
+++    .word 0x00000001            # smallest subnormal
+++    .word 0x7f800000            # +inf
+++    .word 0x7fc00000            # canonical (quiet) NaN
+++    .word 0x7fa00000            # a signalling NaN: no decimal literal denotes one
+++    .float -1.0
+++    .word 0x80000000            # -0.0
+++expected:
+++    .word 0x7fc00000, 0x10        #  0: 0.0 / 0.0 -> canonical NaN, NV
+++    .word 0x7f800000, 0x08        #  1: 1.0 / 0.0 -> +inf, DZ
+++    .word 0x7f800000, 0x05        #  2: FLT_MAX + FLT_MAX -> +inf, OF NX
+++    .word 0x00000000, 0x03        #  3: FLT_MIN * FLT_MIN -> +0, UF NX
+++    .word 0x00000001, 0x00        #  4: min subnormal * 1.0 -> itself, exact
+++    .word 0x7fc00000, 0x10        #  5: inf - inf -> canonical NaN, NV
+++    .word 0x7fc00000, 0x00        #  6: qNaN + 1.0 -> canonical NaN, quiet
+++    .word 0x7fc00000, 0x10        #  7: sNaN + 1.0 -> canonical NaN, NV
+++    .word 0x7fc00000, 0x10        #  8: sqrt(-1.0) -> canonical NaN, NV
+++    .word 0x7fc00000, 0x10        #  9: fmadd(inf, 0.0, qNaN) -> NaN, NV (RISC-V rule)
+++    .word 0x3f800000, 0x00        # 10: fmin(qNaN, 1.0) -> 1.0: a NaN never wins
+++    .word 0x3f800000, 0x10        # 11: fmin(sNaN, 1.0) -> 1.0, NV
+++    .word 0x7fc00000, 0x00        # 12: fmin(qNaN, qNaN) -> canonical NaN
+++    .word 0x80000000, 0x00        # 13: fmin(-0.0, +0.0) -> -0.0
+++    .word 0x00000000, 0x00        # 14: fmax(-0.0, +0.0) -> +0.0
+++    .word 0x00000000, 0x00        # 15: feq(qNaN, qNaN) -> 0, quiet compare
+++    .word 0x00000000, 0x10        # 16: flt(qNaN, 1.0) -> 0, NV
+++    .word 0x00000000, 0x10        # 17: feq(sNaN, 1.0) -> 0, NV
+++    .word 0xffa00000, 0x00        # 18: fneg(sNaN) -> 0xffa00000: a bit operation
+++    .word 0x00000000, 0x10        # 19: fle(1.0, sNaN) -> 0, NV
+++    .word 0x00000001, 0x00        # 20: feq(-0.0, +0.0) -> 1
+++    .word 0x00000001, 0x00        # 21: flt(-1.0, 1.0) -> 1
+++    .word 0x3f800000, 0x00        # 22: fmax(1.0, -1.0) -> 1.0
+++    .word 0x3f800000, 0x00        # 23: fabs(-1.0) -> 1.0
+++    .word 0xbf800000, 0x00        # 24: fsgnj(1.0, -0.0) -> -1.0
+++    .word 0x3f800000, 0x00        # 25: fsgnjx(-1.0, -0.0) -> 1.0
+++    .word 0x80000000, 0x00        # 26: sqrt(-0.0) -> -0.0, exact
+++    .word 0x7fc00000, 0x10        # 27: inf * 0.0 -> canonical NaN, NV
+++    .word 0x00000000, 0x00        # 28: 1.0 / inf -> +0, exact
++
++--- /dev/null
+++++ review_v4/tests/t4_fp_program.s
++--- 
+++++ 
++@@ -0,0 +1,80 @@
+++# t4_fp_program.s -- three small FP kernels. Each result is scaled by 1000
+++# and converted to an integer for printing, so the program prints
+++#     12000014141000
+++# i.e. 120000 (a dot product of 120), 1414 (Newton's method for sqrt(2),
+++# 1.4142135) and 1000 (a Horner evaluation giving 1.0).
+++# FP code is dependence-heavy: every instruction of the Newton and Horner
+++# chains consumes the previous result, which is why forwarding matters more
+++# here than anywhere else.
+++# (Lab Sheet 5's own t4_fp_program.s was not part of the handout; this
+++# stand-in computes the same three results and prints the same string, but
+++# its instruction and cycle counts are its own.)
+++
+++.text
+++.globl main
+++main:
+++    la   s0, consts
+++    flw  fs0, 0(s0)             # 1000.0
+++
+++    # ---- kernel 1: dot product of two 8-element vectors -> 120.0 --------
+++    la   a0, vec_a
+++    la   a1, vec_b
+++    addi t0, zero, 8
+++    fmv.w.x fa0, zero           # acc = 0.0
+++dot:
+++    flw  ft0, 0(a0)
+++    flw  ft1, 0(a1)
+++    fmadd.s fa0, ft0, ft1, fa0  # acc += a[i] * b[i]   (load-use on ft1)
+++    addi a0, a0, 4
+++    addi a1, a1, 4
+++    addi t0, t0, -1
+++    bne  t0, zero, dot
+++    fmul.s ft2, fa0, fs0
+++    fcvt.w.s a0, ft2
+++    addi a7, zero, 1
+++    ecall                       # print 120000
+++
+++    # ---- kernel 2: Newton's method, x <- 0.5 * (x + 2/x) -> sqrt(2) ----
+++    flw  fs1, 4(s0)             # 2.0
+++    flw  fs2, 8(s0)             # 0.5
+++    fmv.s fa1, fs1              # x0 = 2.0
+++    addi t0, zero, 6
+++newton:
+++    fdiv.s ft0, fs1, fa1        # 2 / x
+++    fadd.s ft0, ft0, fa1        # x + 2/x
+++    fmul.s fa1, ft0, fs2        # * 0.5
+++    addi t0, t0, -1
+++    bne  t0, zero, newton
+++    fmul.s ft2, fa1, fs0
+++    fcvt.w.s a0, ft2
+++    addi a7, zero, 1
+++    ecall                       # print 1414
+++
+++    # ---- kernel 3: Horner, p(x) = 2x^3 - 3x^2 + x + 1 at x = 1 -> 1.0 --
+++    la   a2, poly
+++    flw  fa3, 12(s0)            # x = 1.0
+++    flw  fa2, 0(a2)             # acc = leading coefficient
+++    addi t0, zero, 3
+++horner:
+++    addi a2, a2, 4
+++    flw  ft0, 0(a2)
+++    fmadd.s fa2, fa2, fa3, ft0  # acc = acc * x + c[i]
+++    addi t0, t0, -1
+++    bne  t0, zero, horner
+++    fmul.s ft2, fa2, fs0
+++    fcvt.w.s a0, ft2
+++    addi a7, zero, 1
+++    ecall                       # print 1000
+++
+++    addi a7, zero, 10
+++    ecall
+++
+++.data
+++consts:
+++    .float 1000.0, 2.0, 0.5, 1.0
+++vec_a:
+++    .float 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0
+++vec_b:
+++    .float 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0
+++poly:
+++    .float 2.0, -3.0, 1.0, 1.0
++
++--- /dev/null
+++++ review_v4/tests/t5_precise_exit.s
++--- 
+++++ 
++@@ -0,0 +1,25 @@
+++# t5_precise_exit.s -- precise state at exit.
+++# The instructions that follow the final ecall are fetched, decoded and even
+++# executed in EX before the ecall reaches WB and stops the machine. They must
+++# leave no trace: no register write, no memory write, and no fcsr flag --
+++# fcsr is written in EX, so the pipeline has to put it back.
+++# Prints 7. The oracle ends with fcsr = 0 and the word at `cell` still 7.
+++
+++.text
+++.globl main
+++main:
+++    la   gp, cell
+++    lw   a0, 0(gp)        # a0 = 7
+++    addi a7, zero, 1
+++    ecall                 # print 7
+++    addi a7, zero, 10
+++    ecall                 # exit -- nothing below may take effect
+++    fdiv.s ft0, ft1, ft1  # 0.0 / 0.0 would raise NV in EX
+++    sw   zero, 0(gp)      # would overwrite the 7
+++    addi a0, zero, 99     # would change a0
+++    fsqrt.s ft2, ft0
+++    jal  zero, main
+++
+++.data
+++cell:
+++    .word 7
++
+
+--- v3/Makefile
++++ review_v4/Makefile
+@@ -26,7 +26,7 @@
+     pipeline/pipeline.c \
+     main.c
+ OBJS := $(SRCS:.c=.o)
+-TESTS := tests/micro.s tests/forward_priority.s tests/sample1_sum_loop.s tests/sample2_mem_and_branches.s tests/sample3_hazards.s tests/sample4_data_hazards.s tests/load_use_cases.s tests/sample5_addi.s tests/sample6_rv32i_coverage.s tests/sample7_illegal_fault.s tests/sample8_memory_fault.s tests/t1_counted_loop.s tests/t2_nested_loops.s tests/t3_alternating.s tests/t4_calls.s
++TESTS := tests/micro.s tests/forward_priority.s tests/sample1_sum_loop.s tests/sample2_mem_and_branches.s tests/sample3_hazards.s tests/sample4_data_hazards.s tests/load_use_cases.s tests/sample5_addi.s tests/sample6_rv32i_coverage.s tests/sample7_illegal_fault.s tests/sample8_memory_fault.s tests/t1_counted_loop.s tests/t2_nested_loops.s tests/t3_alternating.s tests/t4_calls.s tests/m_ext.s tests/t1_fp_arith.s tests/t2_conversions.s tests/t3_special_values.s tests/t4_fp_program.s tests/t5_precise_exit.s
+ 
+ .PHONY: test-lab4 test-extended all clean run memcheck test test-single test-pipeline verify verify-reference trace
+ all: $(BIN)
+
+--- /dev/null
++++ review_v4/REFERENCE_COMPARISON.md
+--- 
++++ 
+@@ -0,0 +1,82 @@
++# Reference comparison and review notes
++
++## Scope
++
++This package is based on the submitted `fixed_v3` project and was compared with the supplied
++full-marks archive `Final_2024A7PS0084H_2024A7PS0101H.zip`.
++
++The reference archive is a smaller project snapshot (56 ZIP entries); the v3 project has a
++larger test and support tree. The implementations share the same broad module boundaries
++(assembler, CPU state, decoder/executor, RV32I/M/F and CSR support, pipeline, UI), but their
++source files are not interchangeable drop-ins. This review therefore keeps the v3 project
++as the base and uses the reference's assembly tests as additional regression coverage.
++
++## Changes made after v3
++
++1. **Precise FP state at pipeline termination.** Each instruction now carries an `fcsr_after`
++   snapshot from EX through MEM/WB. When an older instruction exits or faults at WB, the
++   simulator restores that snapshot so younger speculative FP instructions cannot leave
++   floating-point flags behind.
++2. **Retirement-precise FP visibility.** `fp_used` is now set when an FP/FP-CSR instruction
++   retires, rather than when it merely executes in EX. A younger FP instruction squashed by
++   an older `ecall` therefore cannot change the visible architectural register dump.
++3. **FP CSR aliases.** One-operand forms `fsflags rs1`, `fsrm rs1`, and `fscsr rs1` are accepted
++   as write-only aliases, in addition to the existing two-operand forms. This supports the
++   reference's conversion/rounding tests.
++4. **Assembler immediate validation.** Immediate validation now checks the original numeric
++   literal before its 32-bit representation can wrap. For example, `addi x1, x0, 4294967295`
++   and `lw x1, 4294967295(x2)` are rejected instead of being interpreted as `-1`.
++   Unsigned 32-bit data values such as `.word 0xffffffff` remain accepted.
++5. **Batch output compatibility.** The legacy pipeline banner is suppressed in batch mode so
++   the program's printed output matches the reference harness's expected output region.
++6. **Expanded regression inputs.** The reference's `m_ext.s`, `t1_fp_arith.s`,
++   `t2_conversions.s`, `t3_special_values.s`, `t4_fp_program.s`, and `t5_precise_exit.s`
++   are included in the project's normal test set. The full reference assembly suite and its
++   original test harness are also preserved under `reference_review/`.
++
++## Verification performed on this package
++
++- `make clean all`: passed; no GCC warnings with `-Wall -Wextra -Wpedantic`.
++- `make test`: **869 checks, 0 failures**.
++- `make test-extended`: **55 checks, 0 failures**.
++- UndefinedBehaviorSanitizer build (`-fsanitize=undefined -fno-sanitize-recover=all`), followed by
++  `make test` and `make test-extended`: **passed with no sanitizer findings**. The first sanitizer
++  run exposed a signed-left-shift in the `li` pseudo-instruction splitter; this was corrected by
++  replacing the negative-capable shift with multiplication by 4096, then the full sanitizer run
++  passed.
++- The reference's 1,280-check harness was run against this implementation. **1,270 passed;
++  10 failed**, all of them cycle-accounting identities in stall-based modes for the reference
++  programs `sample3_hazards.s` and `t4_calls.s`. The failures are not register, output,
++  retirement-count, or status mismatches. They concern the identities:
++  - classic: `cycles = retired + stalls + flushes + 4`
++  - predictor: `cycles = retired + 4 + 2*redirects + stalls`
++
++  The same reference harness passes all 1,280 checks on the supplied reference implementation.
++  These 10 timing-identity discrepancies remain open and are deliberately disclosed rather
++  than hidden or worked around by falsifying the stall counters.
++
++## Important compatibility decision
++
++The JALR misalignment behaviour from v3 has been retained to preserve the assignment's
++provided golden behaviour, as discussed in the earlier review. This is an assignment-compatibility
++choice, not a claim of complete architectural exception compliance.
++
++## Reproducing the reference comparison
++
++From the project root:
++
++```bash
++make clean all
++python3 reference_review/tests/run_tests.py
++```
++
++The reference harness is expected to report the 10 stall-mode cycle-identity discrepancies
++listed above. It is included for transparency and future debugging; it is not part of the
++passing `make test` target.
++
++## Recommendation
++
++This is a stronger review candidate than v3: it adds the reference's FP conversion and precise-exit
++coverage and fixes a real speculative FP-state leak. Before calling it fully verified, investigate
++the remaining 10 stall-mode cycle-accounting discrepancies. Do not infer complete RV32I/RV32F
++compliance from these regression results alone.
+
+--- v3/assembler/assembler.c
++++ review_v4/assembler/assembler.c
+@@ -139,6 +139,28 @@
+     return ASM_OK;
+ }
+ 
++static int check_imm_token(AsmError *err, int lineno, const char *token,
++                           int32_t v, int32_t lo, int32_t hi,
++                           int align, const char *what) {
++    /* Keep the original literal's signed magnitude until range validation.
++       Otherwise 0xffffffff can wrap to -1 and masquerade as a valid addi. */
++    if (token && *token) {
++        char *endptr = NULL;
++        errno = 0;
++        long long raw = strtoll(token, &endptr, 0);
++        if (endptr && *endptr == '\0' && errno != ERANGE) {
++            if (raw < lo || raw > hi)
++                return set_err(err, lineno, ASM_ERR_BAD_OPERAND,
++                               "%s %lld out of range [%d, %d]", what, raw, (int)lo, (int)hi);
++            if (align > 1 && raw % align != 0)
++                return set_err(err, lineno, ASM_ERR_BAD_OPERAND,
++                               "%s %lld is not a multiple of %d (misaligned target)", what, raw, align);
++            return ASM_OK;
++        }
++    }
++    return check_imm(err, lineno, v, lo, hi, align, what);
++}
++
+ /* Parses a decimal/hex literal or a symbol reference. If pc_relative is
+  * non-zero and the token resolves to a symbol, the result is
+  * (symbol_address - addr) -- used for branch/jal targets. */
+@@ -189,6 +211,8 @@
+     char *reg_part = trim(open + 1);
+ 
+     int st_ok = parse_value(imm_part, st, addr, 0, imm_out, err, lineno);
++    if (st_ok != ASM_OK) return st_ok;
++    st_ok = check_imm_token(err, lineno, imm_part, *imm_out, -2048, 2047, 1, "offset");
+     if (st_ok != ASM_OK) return st_ok;
+     return parse_register(reg_part, reg_out, err, lineno);
+ }
+@@ -255,8 +279,8 @@
+             if (parse_register(tok[1], &f->rs1, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
+             { int rc = parse_value(tok[2], st, addr, 0, &f->imm, err, lineno);
+               if (rc != ASM_OK) return rc;
+-              if (h->format == FMT_I_SHAMT) return check_imm(err, lineno, f->imm, 0, 31, 1, "shift amount");
+-              return check_imm(err, lineno, f->imm, -2048, 2047, 1, "immediate"); }
++              if (h->format == FMT_I_SHAMT) return check_imm_token(err, lineno, tok[2], f->imm, 0, 31, 1, "shift amount");
++              return check_imm_token(err, lineno, tok[2], f->imm, -2048, 2047, 1, "immediate"); }
+ 
+         case FMT_I_LOAD:
+         case FMT_I_JALR:
+@@ -284,21 +308,21 @@
+             if (parse_register(tok[1], &f->rs2, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
+             { int rc = parse_value(tok[2], st, addr, 1, &f->imm, err, lineno);
+               if (rc != ASM_OK) return rc;
+-              return check_imm(err, lineno, f->imm, -4096, 4094, 2, "branch offset"); }
++              return check_imm_token(err, lineno, tok[2], f->imm, -4096, 4094, 2, "branch offset"); }
+ 
+         case FMT_U:
+             if (n != 2) return set_err(err, lineno, ASM_ERR_SYNTAX, "expected 'rd, imm'");
+             if (parse_register(tok[0], &f->rd, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
+             { int rc = parse_value(tok[1], st, addr, 0, &f->imm, err, lineno);
+               if (rc != ASM_OK) return rc;
+-              return check_imm(err, lineno, f->imm, -524288, 1048575, 1, "upper immediate"); }
++              return check_imm_token(err, lineno, tok[1], f->imm, -524288, 1048575, 1, "upper immediate"); }
+ 
+         case FMT_J:
+             if (n != 2) return set_err(err, lineno, ASM_ERR_SYNTAX, "expected 'rd, label'");
+             if (parse_register(tok[0], &f->rd, err, lineno) != ASM_OK) return ASM_ERR_BAD_OPERAND;
+             { int rc = parse_value(tok[1], st, addr, 1, &f->imm, err, lineno);
+               if (rc != ASM_OK) return rc;
+-              return check_imm(err, lineno, f->imm, -1048576, 1048574, 2, "jump offset"); }
++              return check_imm_token(err, lineno, tok[1], f->imm, -1048576, 1048574, 2, "jump offset"); }
+     }
+     return set_err(err, lineno, ASM_ERR_SYNTAX, "unhandled instruction format");
+ }
+@@ -385,7 +409,7 @@
+ static void li_split(int32_t value, uint32_t *upper20, int32_t *lower12) {
+     int64_t v = value;
+     int64_t upper = (v + 0x800) >> 12;
+-    int32_t lower = (int32_t)(v - (upper << 12));
++    int32_t lower = (int32_t)(v - (upper * 4096));
+     *upper20 = (uint32_t)(upper & 0xFFFFF);
+     *lower12 = lower;
+ }
+@@ -465,9 +489,15 @@
+         memory_write_word(mem,addr,encode_instruction(h,f)); return ASM_OK;
+     }
+     if (strcmp(mnemonic,"fsflags")==0 || strcmp(mnemonic,"fsrm")==0 || strcmp(mnemonic,"fscsr")==0) {
+-        if(n!=2) return set_err(err,lineno,ASM_ERR_SYNTAX,"expected rd, rs1");
++        if(n!=1 && n!=2) return set_err(err,lineno,ASM_ERR_SYNTAX,"expected rs1 or rd, rs1");
+         const InstructionHandler *h=isa_find_by_mnemonic("csrrw"); Fields f={0};
+-        if(parse_register(tok[0],&f.rd,err,lineno)!=ASM_OK||parse_register(tok[1],&f.rs1,err,lineno)!=ASM_OK)return ASM_ERR_BAD_OPERAND;
++        if (n == 1) {
++            f.rd = 0; /* write-only alias: fsflags rs1 == csrrw x0, fflags, rs1 */
++            if(parse_register(tok[0],&f.rs1,err,lineno)!=ASM_OK)return ASM_ERR_BAD_OPERAND;
++        } else {
++            if(parse_register(tok[0],&f.rd,err,lineno)!=ASM_OK||
++               parse_register(tok[1],&f.rs1,err,lineno)!=ASM_OK)return ASM_ERR_BAD_OPERAND;
++        }
+         f.csr=strcmp(mnemonic,"fsflags")==0?1u:strcmp(mnemonic,"fsrm")==0?2u:3u;
+         memory_write_word(mem,addr,encode_instruction(h,f)); return ASM_OK;
+     }
+
+--- /dev/null
++++ review_v4/got.txt
+--- 
++++ 
+@@ -0,0 +1,25 @@
++assembled 'tests/t5_precise_exit.s' ok. entry point = 0x00000000
++7
++---------------------------- registers ----------------------------
++x0 /zero=0x00000000  x8 /s0  =0x00000000  x16/a6  =0x00000000  x24/s8  =0x00000000  
++x1 /ra  =0x00000000  x9 /s1  =0x00000000  x17/a7  =0x0000000a  x25/s9  =0x00000000  
++x2 /sp  =0x00000000  x10/a0  =0x00000007  x18/s2  =0x00000000  x26/s10 =0x00000000  
++x3 /gp  =0x00000030  x11/a1  =0x00000000  x19/s3  =0x00000000  x27/s11 =0x00000000  
++x4 /tp  =0x00000000  x12/a2  =0x00000000  x20/s4  =0x00000000  x28/t3  =0x00000000  
++x5 /t0  =0x00000000  x13/a3  =0x00000000  x21/s5  =0x00000000  x29/t4  =0x00000000  
++x6 /t1  =0x00000000  x14/a4  =0x00000000  x22/s6  =0x00000000  x30/t5  =0x00000000  
++x7 /t2  =0x00000000  x15/a5  =0x00000000  x23/s7  =0x00000000  x31/t6  =0x00000000  
++pc = 0x00000018
++status = ECALL_EXIT   cycles = 19
++pipeline        = 5-stage, hazard unit 'stall', predictor '2bit'
++retired         = 7
++CPI             = 2.714
++stalls          = 8
++forwards        = 0
++branches        = 0
++mispredicts     = 0
++accuracy        = 100.0%
++jal             = 0
++jalr            = 0
++redirects       = 0
++squashed        = 0
+
+--- v3/main.c
++++ review_v4/main.c
+@@ -150,7 +150,7 @@
+         pipeline_init(&pipeline, forwarding_mode);
+         if (sample_pipeline) pipeline_enable_sample(&pipeline, hazard_enabled, raw_pipeline);
+         else if (!legacy_pipeline) pipeline_enable_lab4(&pipeline, predictor, trace);
+-        if (legacy_pipeline)
++        if (legacy_pipeline && !batch_mode)
+             printf("running with 5-stage pipeline simulator (%s)...\n",
+                    forwarding_mode ? "forwarding" : "stalling");
+         sim_engine_init_pipeline(&engine, &cpu, &mem, &pipeline);
+
+--- v3/pipeline/pipeline.c
++++ review_v4/pipeline/pipeline.c
+@@ -142,6 +142,7 @@
+             raise_pipeline_fault(cpu, p->mem_wb.fault,
+                                  p->mem_wb.fault_addr, p->mem_wb.instr.raw,
+                                  p->mem_wb.handler != NULL, p->mem_wb.fault_msg);
++            cpu->fcsr = p->mem_wb.fcsr_after;
+             /* For data-memory faults fault_addr is the bad data address; the
+              * architectural PC must stay at the faulting instruction. */
+             if (p->mem_wb.fault != PF_ILLEGAL && p->mem_wb.fault != PF_FETCH)
+@@ -152,6 +153,12 @@
+             return cpu->status;
+         }
+ 
++        if (p->mem_wb.handler &&
++            (p->mem_wb.handler->opcode == 0x53u ||
++             p->mem_wb.handler->format == FMT_R4 ||
++             p->mem_wb.handler->format == FMT_CSR))
++            cpu->fp_used = 1;
++
+         if (p->mem_wb.ctrl.reg_write) {
+             uint32_t value = p->mem_wb.wb_val;
+             if (p->mem_wb.ctrl.wb_src == WB_PC4) value = p->mem_wb.pc + 4u;
+@@ -186,7 +193,10 @@
+             }
+         }
+         if (cpu->status != CPU_RUNNING) {
+-            /* An ecall exit retires in order; expose its architectural next PC. */
++            /* Younger instructions may already have executed in EX. Restore
++               the FP status as it stood immediately after this older
++               instruction, just as its other architectural effects are precise. */
++            cpu->fcsr = p->mem_wb.fcsr_after;
+             cpu->pc = p->mem_wb.pc;
+             nx.if_id.valid = nx.id_ex.valid = nx.ex_mem.valid = nx.mem_wb.valid = 0;
+             *p = nx;
+@@ -203,6 +213,7 @@
+         nx.mem_wb.handler = p->ex_mem.handler;
+         nx.mem_wb.ctrl = p->ex_mem.ctrl;
+         nx.mem_wb.fault_addr = p->ex_mem.fault_addr;
++        nx.mem_wb.fcsr_after = p->ex_mem.fcsr_after;
+         snprintf(nx.mem_wb.fault_msg, sizeof(nx.mem_wb.fault_msg), "%s", p->ex_mem.fault_msg);
+         nx.mem_wb.bkind = p->ex_mem.bkind;
+         nx.mem_wb.redir = p->ex_mem.redir;
+@@ -256,10 +267,6 @@
+         nx.ex_mem.redir = 0;
+ 
+         if (p->id_ex.fault == PF_NONE) {
+-            if (p->id_ex.ctrl.rd_fp || p->id_ex.ctrl.rs2_fp ||
+-                p->id_ex.handler->opcode == 0x53u ||
+-                p->id_ex.handler->format == FMT_R4 ||
+-                p->id_ex.handler->format == FMT_CSR) cpu->fp_used = 1;
+             Operands operands = forward_operands(p, &p->id_ex);
+             uint32_t a = operands.a, b = operands.b;
+             nx.fwd_ex += (uint64_t)operands.fwd_ex;
+@@ -337,6 +344,7 @@
+                                            p->id_ex.pc, a, b);
+             }
+         }
++        nx.ex_mem.fcsr_after = cpu->fcsr;
+     }
+ 
+     /* ID: decode and ask the standalone hazard unit whether to interlock. */
+
+--- v3/pipeline/pipeline_state.h
++++ review_v4/pipeline/pipeline_state.h
+@@ -51,6 +51,7 @@
+     uint32_t store_val;
+     uint32_t sys_a0, sys_a7;
+     uint32_t fault_addr;
++    uint32_t fcsr_after;  /* precise FP status after this instruction's EX stage */
+     char fault_msg[128];
+     int bkind;            /* Lab 4: 0 none, 1 cond branch, 2 jal, 3 jalr */
+     int redir;            /* Lab 4: this instruction caused a redirect */
+@@ -67,6 +68,7 @@
+     uint32_t wb_val;
+     uint32_t sys_a0, sys_a7;
+     uint32_t fault_addr;
++    uint32_t fcsr_after;  /* restore point if this instruction terminates execution */
+     char fault_msg[128];
+     int bkind;
+     int redir;
+
+--- /dev/null
++++ review_v4/ref.txt
+--- 
++++ 
+@@ -0,0 +1,13 @@
++assembled 'tests/t4_calls.s' ok. entry point = 0x00000000
++195
++---------------------------- registers ----------------------------
++x0 /zero=0x00000000  x8 /s0  =0x0000000d  x16/a6  =0x00000000  x24/s8  =0x0000001d  
++x1 /ra  =0x00000080  x9 /s1  =0x0000000d  x17/a7  =0x0000000a  x25/s9  =0x00000000  
++x2 /sp  =0x00000000  x10/a0  =0x000000c3  x18/s2  =0x00000007  x26/s10 =0x00000000  
++x3 /gp  =0x00000400  x11/a1  =0x00000001  x19/s3  =0x0000000e  x27/s11 =0x00000000  
++x4 /tp  =0x00000000  x12/a2  =0x000005c8  x20/s4  =0x00000007  x28/t3  =0x000000b9  
++x5 /t0  =0x00000007  x13/a3  =0x00000352  x21/s5  =0x00000015  x29/t4  =0x00000000  
++x6 /t1  =0x000000b6  x14/a4  =0x00000000  x22/s6  =0x00000008  x30/t5  =0x00000003  
++x7 /t2  =0x000000ed  x15/a5  =0x00000000  x23/s7  =0x00000020  x31/t6  =0x00000005  
++pc = 0x00000094
++status = ECALL_EXIT   cycles = 219
+
+--- /dev/null
++++ review_v4/reference_review/tests/m_ext.s
+--- 
++++ 
+@@ -0,0 +1,36 @@
++# m_ext.s -- the RV32M extension, including the two defined corner cases of
++# division (by zero, and INT_MIN / -1). No pipeline change was needed for any
++# of these instructions: they arrive through the ISA registry.
++# Prints 42.
++
++.text
++.globl main
++main:
++    addi t0, zero, 6
++    addi t1, zero, 7
++    mul  s0, t0, t1       # 42
++    addi t2, zero, -3
++    mul  s1, t0, t2       # -18            = 0xffffffee
++    li   t3, 0x7fffffff
++    mulh   s2, t3, t3     # high(0x7fffffff^2)        = 0x3fffffff
++    mulhu  s3, t2, t2     # high(0xfffffffd^2)        = 0xfffffffa
++    mulhsu s4, t2, t3     # high(-3 * 0x7fffffff)     = 0xfffffffe
++    addi t4, zero, 100
++    div  s5, t4, t1       # 14
++    rem  s6, t4, t1       # 2
++    div  s7, t4, t2       # -33            = 0xffffffdf
++    rem  s8, t4, t2       # 1   (sign follows the dividend)
++    divu s9, t2, t1       # 0xfffffffd / 7 = 0x24924924
++    remu s10, t2, t1      # 0xfffffffd % 7 = 1
++    div  s11, t4, zero    # divide by zero -> all ones
++    rem  a1, t4, zero     # ... and the remainder is the dividend: 100
++    li   t5, 0x80000000
++    addi t6, zero, -1
++    div  a2, t5, t6       # overflow: INT_MIN / -1 = INT_MIN
++    rem  a3, t5, t6       # ... remainder 0
++    divu a4, t4, zero     # 0xffffffff
++    mv   a0, s0
++    addi a7, zero, 1
++    ecall                 # print 42
++    addi a7, zero, 10
++    ecall
+
+--- /dev/null
++++ review_v4/reference_review/tests/micro.s
+--- 
++++ 
+@@ -0,0 +1,13 @@
++# micro.s -- Lab Sheet 3, Section 4. Five instructions, two distance-1
++# dependences; small enough to trace by hand.
++#   stalling only : 15 cycles, 6 stalls, CPI 3.00
++#   forwarding    :  9 cycles, 0 stalls, CPI 1.80 (the ideal pipeline)
++
++.text
++.globl main
++main:
++    addi t0, zero, 5      # I1 @0x00
++    addi t1, t0, 10       # I2 @0x04  RAW on t0, distance 1
++    add  t2, t1, t0       # I3 @0x08  RAW on t1 (d=1) and t0 (d=2)
++    addi a7, zero, 10     # I4 @0x0c
++    ecall                 # I5 @0x10
+
+--- /dev/null
++++ review_v4/reference_review/tests/run_tests.py
+--- 
++++ 
+@@ -0,0 +1,232 @@
++#!/usr/bin/env python3
++"""Regression suite for the RV32 pipeline simulator.  Run with `make test`.
++
++For every program in tests/ it runs the single-cycle oracle and every
++pipeline configuration, and checks:
++
++  1. the program exits cleanly;
++  2. every x register, every f register, fcsr and every printed character
++     match the single-cycle oracle;
++  3. `retired` equals the oracle's instruction count;
++  4. the cycle-accounting identities hold exactly:
++        classic model :  cycles = retired + stalls + flushes + 4
++        predict model :  cycles = retired + 4 + 2*redirects + stalls
++                         redirects = mispredicts + jalr
++  5. where a lab sheet publishes reference figures for a program whose
++     source the sheet also gives, the figures match (GOLDEN_STATS);
++  6. expected final register values / printed output (GOLDEN_STATE).
++"""
++
++import os
++import re
++import struct
++import subprocess
++import sys
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++ROOT = os.path.dirname(HERE)
++RVSIM = os.path.join(os.path.dirname(ROOT), "rvsim")
++
++PREDICTORS = ["not-taken", "btfn", "1bit", "2bit"]
++HAZARDS = ["forward", "stall"]
++
++X_ABI = ("zero ra sp gp tp t0 t1 t2 s0 s1 a0 a1 a2 a3 a4 a5 a6 a7 "
++         "s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 t3 t4 t5 t6").split()
++F_ABI = ("ft0 ft1 ft2 ft3 ft4 ft5 ft6 ft7 fs0 fs1 fa0 fa1 fa2 fa3 fa4 fa5 fa6 fa7 "
++         "fs2 fs3 fs4 fs5 fs6 fs7 fs8 fs9 fs10 fs11 ft8 ft9 ft10 ft11").split()
++
++
++def fbits(x):
++    """IEEE-754 single bit pattern of a Python float."""
++    return struct.unpack("<I", struct.pack("<f", x))[0]
++
++
++# --------------------------------------------------------------------------
++# Reference figures published in the lab sheets, for programs whose source
++# the sheets give (or describe precisely enough to reconstruct).
++# key: (program, mode) -> {stat: value}
++# --------------------------------------------------------------------------
++GOLDEN_STATS = {}
++
++
++def classic(prog, stall, fwd):
++    c, s, f = stall
++    GOLDEN_STATS[(prog, "classic-stall")] = dict(cycles=c, stalls=s, flushes=f)
++    c, s, f, fe, fm = fwd
++    GOLDEN_STATS[(prog, "classic-forward")] = dict(cycles=c, stalls=s, flushes=f,
++                                                   fwd_ex=fe, fwd_mem=fm)
++
++
++# Lab Sheet 2 section 7 and Lab Sheet 3 section 9 (both tables).
++classic("micro.s",                    (15, 6, 0),    (9, 0, 0, 2, 1))
++classic("sample1_sum_loop.s",         (108, 40, 11), (68, 0, 11, 13, 11))
++classic("sample2_mem_and_branches.s", (26, 8, 1),    (18, 0, 1, 2, 2))
++classic("sample4_data_hazards.s",     (69, 35, 1),   (36, 2, 1, 9, 7))
++GOLDEN_STATS[("sample4_data_hazards.s", "classic-forward")]["load_use"] = 2
++
++# Lab Sheet 3 appendix A: the same program on the Lab 4/5 timing model.
++GOLDEN_STATS[("sample4_data_hazards.s", "not-taken/forward")] = dict(
++    cycles=37, stalls=2, forwards=19, redirects=1)
++GOLDEN_STATS[("sample4_data_hazards.s", "not-taken/stall")] = dict(
++    cycles=62, stalls=27, redirects=1)
++
++# Lab Sheet 4 section 9: cycles and mispredicts per predictor.
++LAB4 = {
++    #                      instrs branches  cycles(nt,btfn,1bit,2bit)  mispredicts          jal
++    "t1_counted_loop.s": (37, 10, (59, 43, 45, 45), (9, 1, 2, 2),    0),
++    "t2_nested_loops.s": (52, 16, (78, 66, 76, 70), (11, 5, 10, 7),  0),
++    "t3_alternating.s":  (50, 16, (76, 64, 74, 74), (11, 5, 10, 10), 4),
++}
++for prog, (instrs, branches, cycles, misses, jal) in LAB4.items():
++    for pred, c, m in zip(PREDICTORS, cycles, misses):
++        GOLDEN_STATS[(prog, pred + "/forward")] = dict(
++            cycles=c, retired=instrs, branches=branches, mispredicts=m,
++            jal=jal, jalr=0, stalls=0, redirects=m)
++
++# --------------------------------------------------------------------------
++# Expected architectural results.  "out" is the program's printed output;
++# register names are ABI names; values are 32-bit patterns.
++# --------------------------------------------------------------------------
++GOLDEN_STATE = {
++    "sample1_sum_loop.s": dict(out="55", t1=55, a0=55),
++    "sample2_mem_and_branches.s": dict(a0=0xfffffff6, a1=0xf6, a2=1),
++    "sample3_hazards.s": dict(out="42", a0=42, t1=7, t2=7, t3=14, t4=1),
++    "micro.s": dict(t0=5, t1=15, t2=20),
++    "sample4_data_hazards.s": dict(   # Lab Sheet 3 appendix: expected final registers
++        out="36", t0=5, t1=15, t2=20, t3=5, t4=8, t5=9, t6=8, s0=1, s1=2, s2=3,
++        s3=15, s4=7, s5=8, s6=20, s7=28, s8=36, s9=36, s10=4, s11=4, a0=36, gp=0x78),
++    "t1_counted_loop.s": dict(out="55", a0=55),
++    "t2_nested_loops.s": dict(out="22", a0=22),
++    "t3_alternating.s": dict(out="44", a0=44),
++    "t4_calls.s": dict(out="63", s0=63),
++    "m_ext.s": dict(
++        out="42", s0=42, s1=0xffffffee, s2=0x3fffffff, s3=0xfffffffa, s4=0xfffffffe,
++        s5=14, s6=2, s7=0xffffffdf, s8=1, s9=0x24924924, s10=1, s11=0xffffffff,
++        a1=100, a2=0x80000000, a3=0, a4=0xffffffff),
++    "t1_fp_arith.s": dict(
++        out="14", fcsr=0x01,
++        fs0=fbits(3.75), fs3=fbits(14.0625), fs5=fbits(9.0), fs6=fbits(7.5),
++        fs7=fbits(2.5), fs8=fbits(3.0), fs9=fbits(6.375), fs10=fbits(0.375),
++        fs11=fbits(-0.375), ft8=fbits(-6.375), ft0=fbits(0.5), ft1=fbits(0.75),
++        ft2=fbits(2.0), ft3=fbits(0.4), ft4=fbits(6.375), ft5=fbits(-6.375),
++        ft6=fbits(6.375), ft7=fbits(14.0625), t0=fbits(14.0625), t1=fbits(6.375)),
++    # self-checking: s0 = failed cases, s2 = cases run
++    "t2_conversions.s": dict(out="0", s0=0, s1=0, s2=37),
++    "t3_special_values.s": dict(
++        out="0", s0=0, s1=0, s2=29, fcsr=0,
++        t0=1 << 0, t1=1 << 1, t2=1 << 2, t3=1 << 3, t4=1 << 4,
++        a2=1 << 5, a3=1 << 6, a4=1 << 7, a5=1 << 8, a6=1 << 9),
++    "t5_precise_exit.s": dict(out="7", a0=7),
++    # Lab Sheet 5: "It prints 12000014141000"
++    "t4_fp_program.s": dict(out="12000014141000", fa0=fbits(120.0), fa2=fbits(1.0),
++                            fa1=fbits(1.4142135)),
++}
++
++# --------------------------------------------------------------------------
++
++
++def run(prog, args):
++    r = subprocess.run([RVSIM, os.path.join("tests", prog)] + args, cwd=ROOT,
++                       capture_output=True, text=True, timeout=60)
++    return parse(r.stdout)
++
++
++def parse(text):
++    res = dict(regs={}, reglines=[], stats={}, status=None, out="")
++    marker = "\n---------------------------- registers"
++    head = text.split(marker)[0] if marker in text else text
++    # everything after the "assembled ..." line and before the dump is program output
++    res["out"] = head.split("\n", 1)[1].strip() if "\n" in head else ""
++
++    for line in text.splitlines():
++        if re.match(r"^(x|f)\d", line):
++            res["reglines"].append(line.rstrip())
++            for idx, name, val in re.findall(r"([xf]\d+)\s*/(\w+)\s*=0x([0-9a-f]{8})", line):
++                res["regs"][name] = int(val, 16)
++        elif line.startswith("fcsr"):
++            res["reglines"].append(line.rstrip())
++            res["regs"]["fcsr"] = int(re.search(r"0x([0-9a-f]+)", line).group(1), 16)
++        elif line.startswith("status"):
++            m = re.match(r"status = (\w+)\s+cycles = (\d+)", line)
++            res["status"], res["stats"]["cycles"] = m.group(1), int(m.group(2))
++        elif line.startswith("pipeline:"):                      # classic summary line
++            for k, v in re.findall(r"(\w+)=(\d+)(?![\d.])", line):
++                res["stats"][k] = int(v)
++        else:                                                   # predict stats block
++            m = re.match(r"(\w+)\s+= (\d+)\b(?!\.)", line)
++            if m:
++                res["stats"][m.group(1)] = int(m.group(2))
++    return res
++
++
++def modes():
++    yield "classic-stall", ["--pipeline"]
++    yield "classic-forward", ["--pipeline-forward"]
++    for p in PREDICTORS:
++        for h in HAZARDS:
++            yield "%s/%s" % (p, h), ["--batch", "--predictor", p, "--hazard", h]
++
++
++def main():
++    if not os.path.exists(RVSIM):
++        sys.exit("rvsim not built: run `make` first")
++
++    progs = sorted(f for f in os.listdir(HERE) if f.endswith(".s"))
++    checks = failures = 0
++
++    def check(ok, what):
++        nonlocal checks, failures
++        checks += 1
++        if not ok:
++            failures += 1
++            print("  FAIL  " + what)
++
++    for prog in progs:
++        ref = run(prog, ["--batch", "--single-cycle"])
++        instrs = ref["stats"].get("cycles")
++        check(ref["status"] == "ECALL_EXIT", "%s: single-cycle status %s" % (prog, ref["status"]))
++
++        for name, want in GOLDEN_STATE.get(prog, {}).items():
++            got = ref["out"] if name == "out" else ref["regs"].get(name, 0)
++            shown = got if name == "out" else "0x%08x" % got
++            wanted = want if name == "out" else "0x%08x" % want
++            check(got == want, "%s: %s = %s, expected %s" % (prog, name, shown, wanted))
++
++        summary = []
++        for mode, args in modes():
++            r = run(prog, args)
++            s = r["stats"]
++            tag = "%s [%s]" % (prog, mode)
++            check(r["status"] == "ECALL_EXIT", "%s: status %s" % (tag, r["status"]))
++            check(r["reglines"] == ref["reglines"], "%s: registers differ from the oracle" % tag)
++            check(r["out"] == ref["out"], "%s: printed %r, oracle printed %r" % (tag, r["out"], ref["out"]))
++            check(s.get("retired") == instrs,
++                  "%s: retired %s, oracle executed %s" % (tag, s.get("retired"), instrs))
++
++            if mode.startswith("classic"):
++                check(s["cycles"] == s["retired"] + s["stalls"] + s["flushes"] + 4,
++                      "%s: cycles != retired + stalls + flushes + 4  %s" % (tag, s))
++                check(s["load_use"] <= s["stalls"], "%s: load_use > stalls" % tag)
++            else:
++                check(s["cycles"] == s["retired"] + 4 + 2 * s["redirects"] + s["stalls"],
++                      "%s: cycles != retired + 4 + 2*redirects + stalls  %s" % (tag, s))
++                check(s["redirects"] == s["mispredicts"] + s["jalr"],
++                      "%s: redirects != mispredicts + jalr  %s" % (tag, s))
++                check(s["squashed"] == 2 * s["redirects"], "%s: squashed != 2*redirects" % tag)
++
++            for k, want in GOLDEN_STATS.get((prog, mode), {}).items():
++                check(s.get(k) == want,
++                      "%s: %s = %s, lab sheet says %s" % (tag, k, s.get(k), want))
++
++            if mode in ("classic-stall", "classic-forward", "2bit/stall", "2bit/forward"):
++                summary.append("%s %d" % (mode, s["cycles"]))
++
++        print("%-28s %4d instrs | %s" % (prog, instrs, " | ".join(summary)))
++
++    print()
++    print("%d checks, %d failed" % (checks, failures))
++    sys.exit(1 if failures else 0)
++
++
++if __name__ == "__main__":
++    main()
+
+--- /dev/null
++++ review_v4/reference_review/tests/sample1_sum_loop.s
+--- 
++++ 
+@@ -0,0 +1,30 @@
++# Sums integers 1..10 using a loop, prints the result, then exits.
++# Expected result: a0 (and the value stored to 'result') = 55
++
++.text
++.globl main
++main:
++    addi t0, zero, 0      # t0 = i = 0
++    addi t1, zero, 0      # t1 = sum = 0
++    addi t2, zero, 11     # t2 = loop bound (exclusive)
++
++loop:
++    addi t0, t0, 1        # i++
++    beq  t0, t2, done     # if i == 11, exit loop
++    add  t1, t1, t0       # sum += i
++    j    loop
++
++done:
++    add  a0, t1, zero     # a0 = sum (for printing and as "return value")
++    li   gp, result       # gp = address of 'result' (li accepts a label operand)
++    sw   a0, 0(gp)        # store result to memory
++
++    addi a7, zero, 1      # syscall 1 = print integer in a0
++    ecall
++
++    addi a7, zero, 10     # syscall 10 = exit
++    ecall
++
++.data
++result:
++    .word 0
+
+--- /dev/null
++++ review_v4/reference_review/tests/sample2_mem_and_branches.s
+--- 
++++ 
+@@ -0,0 +1,37 @@
++# Exercises byte/halfword/word stores+loads (incl. sign vs zero extension)
++# and a few branch/comparison instructions.
++#
++# Expected final state (check with `regs` in interactive mode, or diff the
++# --batch dump against this):
++#   a0 = 0xfffffff6   (-10, sign-extended lb of a byte holding 0xf6)
++#   a1 = 0x000000f6   (zero-extended lbu of the same byte)
++#   a2 = 1             (result of the blt/bge comparison chain below)
++
++.text
++.globl main
++main:
++    li   t0, buf            # t0 = address of buf
++
++    addi t1, zero, -10      # t1 = -10
++    sb   t1, 0(t0)          # store low byte of -10 (0xf6) at buf[0]
++
++    lb   a0, 0(t0)          # sign-extended reload -> 0xfffffff6
++    lbu  a1, 0(t0)          # zero-extended reload -> 0x000000f6
++
++    addi t2, zero, 3
++    addi t3, zero, 7
++    addi a2, zero, 0        # a2 = 0 by default
++
++    blt  t2, t3, set_true   # 3 < 7 is true -> a2 should end up 1
++    j    after
++
++set_true:
++    addi a2, zero, 1
++
++after:
++    addi a7, zero, 10       # exit
++    ecall
++
++.data
++buf:
++    .byte 0
+
+--- /dev/null
++++ review_v4/reference_review/tests/sample3_hazards.s
+--- 
++++ 
+@@ -0,0 +1,37 @@
++# sample3_hazards.s -- a mixed bag of hazards for the Lab 2 pipeline:
++# back-to-back dependences, a load followed by its use, a store of a value
++# just computed, a taken branch, a jal/jalr call and return.
++# (Lab Sheet 2's Appendix A program was not part of the handout; this is a
++# stand-in written for this simulator, so the sheet's 44/19/3 figures do not
++# apply to it.)
++# Prints 42.
++
++.text
++.globl main
++main:
++    addi t0, zero, 6      # t0 = 6
++    addi t1, t0, 1        # distance 1            -> t1 = 7
++    la   gp, cell
++    sw   t1, 0(gp)        # store a just-computed value
++    lw   t2, 0(gp)        # t2 = 7
++    add  t3, t2, t2       # load-use              -> t3 = 14
++    jal  ra, triple       # call: a0 = 3 * t3 = 42
++    beq  a0, zero, skip   # not taken
++    addi t4, zero, 1
++skip:
++    bne  t4, zero, done   # taken
++    addi a0, zero, 0      # squashed -- must never execute
++done:
++    addi a7, zero, 1
++    ecall                 # print 42
++    addi a7, zero, 10
++    ecall                 # exit
++
++triple:
++    add  a0, t3, t3
++    add  a0, a0, t3
++    jalr zero, 0(ra)      # return
++
++.data
++cell:
++    .word 0
+
+--- /dev/null
++++ review_v4/reference_review/tests/sample4_data_hazards.s
+--- 
++++ 
+@@ -0,0 +1,53 @@
++# sample4_data_hazards.s -- Lab Sheet 3, Appendix A. One block per hazard class.
++# Prints 36 and exits; 29 instructions retired.
++
++.text
++.globl main
++main:
++    # ---- Block A: EX/MEM hazards, three in a row ------------------------
++    addi t0, zero, 5      # t0 = 5
++    addi t1, t0, 10       # t0 at distance 1          -> t1 = 15
++    add  t2, t1, t0       # t1 at 1, t0 at 2          -> t2 = 20
++    sub  t3, t2, t1       # t2 at 1, t1 at 2          -> t3 = 5
++
++    # ---- Block B: MEM/WB hazards, and distance 3 (no hazard) ------------
++    addi t4, zero, 8      # t4 = 8
++    addi t5, zero, 9      # independent
++    add  t6, t4, zero     # t4 at distance 2          -> t6 = 8
++    addi s0, zero, 1      # independent
++    addi s1, zero, 2      # independent
++    add  s2, s0, s1       # s0 at 3, s1 at 2          -> s2 = 3
++
++    # ---- Block C: x0 is never a dependency -----------------------------
++    addi zero, t0, 99     # dst = x0: nothing to depend on
++    add  s3, zero, t1     # reads x0: no hazard       -> s3 = 15
++
++    # ---- Block D: load-use ---------------------------------------------
++    la   gp, data         # lui + addi: itself a distance-1 pair
++    lw   s4, 0(gp)        # gp at distance 1          -> s4 = 7
++    addi s5, s4, 1        # LOAD-USE                  -> s5 = 8
++    lw   s6, 4(gp)        # s6 = 20
++    add  s7, s6, s5       # LOAD-USE on s6            -> s7 = 28
++
++    # ---- Block E: the store-data port ----------------------------------
++    add  s8, s7, s5       # s8 = 36
++    sw   s8, 8(gp)        # s8 at distance 1, as src2
++    lw   s9, 8(gp)        # s9 = 36
++
++    # ---- Block F: a branch whose operands are still in the pipe --------
++    addi s10, zero, 4
++    addi s11, zero, 4
++    beq  s10, s11, show   # s11 at 1, s10 at 2; taken
++    addi s9, zero, 0      # squashed -- must never execute
++show:
++    add  a0, s9, zero     # a0 = 36
++    addi a7, zero, 1
++    ecall                 # print a0
++    addi a7, zero, 10
++    ecall                 # exit
++
++.data
++data:
++    .word 7
++    .word 20
++    .word 0
+
+--- /dev/null
++++ review_v4/reference_review/tests/t1_counted_loop.s
+--- 
++++ 
+@@ -0,0 +1,19 @@
++# t1_counted_loop.s -- Lab Sheet 4, Section 4. One backward branch executed
++# ten times: T T T T T T T T T N. Prints 55; 37 instructions retired.
++#   mispredicts: not-taken 9, btfn 1, 1bit 2, 2bit 2
++#   cycles:      59, 43, 45, 45
++
++.text
++.globl main
++main:
++    addi t0, zero, 10     # 0x00 counter
++    addi t1, zero, 0      # 0x04 sum
++loop:
++    add  t1, t1, t0       # 0x08
++    addi t0, t0, -1       # 0x0c
++    bne  t0, zero, loop   # 0x10 backward branch, target 0x08
++    mv   a0, t1           # 0x14
++    addi a7, zero, 1
++    ecall                 # print 55
++    addi a7, zero, 10
++    ecall                 # exit
+
+--- /dev/null
++++ review_v4/reference_review/tests/t1_fp_arith.s
+--- 
++++ 
+@@ -0,0 +1,47 @@
++# t1_fp_arith.s -- loads, stores, moves and the arithmetic instructions.
++# FP dependences are handled by exactly the Lab 3 machinery: the
++# fadd -> fmul pair forwards from EX/MEM, and flw -> fmul is the program's
++# single load-use stall.
++# (Lab Sheet 5's own test programs were not part of the handout; this is a
++# stand-in written for this simulator, so the sheet's cycle counts do not
++# apply to it.)
++# Prints 14.
++
++.text
++.globl main
++main:
++    la   a0, vals
++    flw  fs1, 0(a0)             # 1.5
++    flw  fs2, 4(a0)             # 2.25
++    fadd.s fs0, fs1, fs2        # 3.75        produces fs0
++    fmul.s fs3, fs0, fs0        # 14.0625     consumes fs0 one instruction later
++    flw  fs4, 8(a0)             # 3.0
++    fmul.s fs5, fs4, fs4        # 9.0         LOAD-USE: one stall, then MEM/WB
++    fsub.s fs6, fs5, fs1        # 7.5
++    fdiv.s fs7, fs6, fs4        # 2.5
++    fsqrt.s fs8, fs5            # 3.0
++    fmadd.s fs9, fs1, fs2, fs4  # 1.5*2.25 + 3.0 = 6.375   (three sources)
++    fmsub.s fs10, fs1, fs2, fs4 # 1.5*2.25 - 3.0 = 0.375
++    fnmsub.s fs11, fs1, fs2, fs4 # -(1.5*2.25) + 3.0 = -0.375
++    fnmadd.s ft8, fs1, fs2, fs4  # -(1.5*2.25) - 3.0 = -6.375
++    fdiv.s ft0, fs1, fs4        # 0.5: exact
++    fdiv.s ft1, fs2, fs4        # 0.75: exact
++    fdiv.s ft2, fs4, fs1        # 2.0: exact
++    fdiv.s ft3, fs1, fs0        # 1.5/3.75 = 0.4: INEXACT -> NX
++    fmv.s  ft4, fs9             # 6.375
++    fneg.s ft5, fs9             # -6.375
++    fabs.s ft6, ft5             # 6.375
++    fsw  fs3, 12(a0)            # store 14.0625 ...
++    lw   t0, 12(a0)             # ... and read its bits back as an integer
++    fmv.x.w t1, fs9             # raw bits of 6.375
++    fmv.w.x ft7, t0             # and back into the f file
++    fcvt.w.s a0, fs3, rtz       # 14 (inexact, but NX is already set)
++    addi a7, zero, 1
++    ecall                       # print 14
++    addi a7, zero, 10
++    ecall
++
++.data
++vals:
++    .float 1.5, 2.25, 3.0
++    .word 0
+
+--- /dev/null
++++ review_v4/reference_review/tests/t2_conversions.s
+--- 
++++ 
+@@ -0,0 +1,301 @@
++# t2_conversions.s -- conversions and rounding. Exercises every rounding
++# mode both statically (the rm operand) and dynamically (fcsr.frm set with
++# fsrm, then an instruction with no rm operand), the saturating out-of-range
++# cases, and the round-to-nearest-max-magnitude tie.
++# Self-checking, exactly like t3_special_values.s:
++#   s0 = number of failed cases (0 when everything is right; also printed)
++#   s1 = bitmask of failed cases (cases 0-31)   s2 = number of cases run (37)
++
++.text
++.globl main
++main:
++    la   gp, consts
++    flw  fs0, 0(gp)             # 2.5
++    flw  fs1, 4(gp)             # -2.5
++    flw  fs2, 8(gp)             # 3.5
++    flw  fs3, 12(gp)            # 1.0
++    flw  fs4, 16(gp)            # 2^-24: half an ulp of 1.0
++    flw  fs5, 20(gp)            # 3e9: too big for int32, fits uint32
++    flw  fs6, 24(gp)            # quiet NaN
++    li   s4, 16777217           # 2^24 + 1: needs 25 significant bits
++    addi s5, zero, -1           # 0xffffffff
++    la   s3, expected
++
++    # case  0: fcvt.w.s(2.5, rne) -> 2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs0, rne
++    jal  ra, check
++
++    # case  1: fcvt.w.s(2.5, rtz) -> 2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs0, rtz
++    jal  ra, check
++
++    # case  2: fcvt.w.s(2.5, rdn) -> 2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs0, rdn
++    jal  ra, check
++
++    # case  3: fcvt.w.s(2.5, rup) -> 3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs0, rup
++    jal  ra, check
++
++    # case  4: fcvt.w.s(2.5, rmm) -> 3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs0, rmm
++    jal  ra, check
++
++    # case  5: fcvt.w.s(-2.5, rne) -> -2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs1, rne
++    jal  ra, check
++
++    # case  6: fcvt.w.s(-2.5, rtz) -> -2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs1, rtz
++    jal  ra, check
++
++    # case  7: fcvt.w.s(-2.5, rdn) -> -3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs1, rdn
++    jal  ra, check
++
++    # case  8: fcvt.w.s(-2.5, rup) -> -2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs1, rup
++    jal  ra, check
++
++    # case  9: fcvt.w.s(-2.5, rmm) -> -3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs1, rmm
++    jal  ra, check
++
++    # case 10: fcvt.w.s(3.5, rne) -> 4
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs2, rne
++    jal  ra, check
++
++    # case 11: fcvt.w.s(3.5, rtz) -> 3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs2, rtz
++    jal  ra, check
++
++    # case 12: fcvt.w.s(3.5, rdn) -> 3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs2, rdn
++    jal  ra, check
++
++    # case 13: fcvt.w.s(3.5, rup) -> 4
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs2, rup
++    jal  ra, check
++
++    # case 14: fcvt.w.s(3.5, rmm) -> 4
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs2, rmm
++    jal  ra, check
++
++    # case 15: frm=rne, fcvt.w.s(-2.5) with no rm operand -> -2
++    fsflags zero                # clear all flags
++    addi t0, zero, 0
++    fsrm t0
++    fcvt.w.s a0, fs1
++    jal  ra, check
++
++    # case 16: frm=rtz, fcvt.w.s(-2.5) with no rm operand -> -2
++    fsflags zero                # clear all flags
++    addi t0, zero, 1
++    fsrm t0
++    fcvt.w.s a0, fs1
++    jal  ra, check
++
++    # case 17: frm=rdn, fcvt.w.s(-2.5) with no rm operand -> -3
++    fsflags zero                # clear all flags
++    addi t0, zero, 2
++    fsrm t0
++    fcvt.w.s a0, fs1
++    jal  ra, check
++
++    # case 18: frm=rup, fcvt.w.s(-2.5) with no rm operand -> -2
++    fsflags zero                # clear all flags
++    addi t0, zero, 3
++    fsrm t0
++    fcvt.w.s a0, fs1
++    jal  ra, check
++
++    # case 19: frm=rmm, fcvt.w.s(-2.5) with no rm operand -> -3
++    fsflags zero                # clear all flags
++    addi t0, zero, 4
++    fsrm t0
++    fcvt.w.s a0, fs1
++    jal  ra, check
++
++    # case 20: 1 + 2^-24 under rne: the tie goes to even, 1.0
++    fsflags zero                # clear all flags
++    fsrm zero                   # back to rne
++    fadd.s ft0, fs3, fs4, rne
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 21: 1 + 2^-24 under rmm: the tie goes away, 1.0000001
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs3, fs4, rmm
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 22: 1 + 2^-24 under rtz -> 1.0
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs3, fs4, rtz
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 23: 1 + 2^-24 under rup -> 1.0000001
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs3, fs4, rup
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 24: fcvt.wu.s(-2.5) -> 0, NV only (clipped, not inexact)
++    fsflags zero                # clear all flags
++    fcvt.wu.s a0, fs1, rne
++    jal  ra, check
++
++    # case 25: fcvt.wu.s(2.5, rup) -> 3
++    fsflags zero                # clear all flags
++    fcvt.wu.s a0, fs0, rup
++    jal  ra, check
++
++    # case 26: fcvt.w.s(NaN) -> INT_MAX, NV
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs6
++    jal  ra, check
++
++    # case 27: fcvt.wu.s(NaN) -> UINT_MAX, NV
++    fsflags zero                # clear all flags
++    fcvt.wu.s a0, fs6
++    jal  ra, check
++
++    # case 28: fcvt.w.s(3e9) -> saturates at INT_MAX, NV
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs5
++    jal  ra, check
++
++    # case 29: fcvt.w.s(-3e9) -> saturates at INT_MIN, NV
++    fsflags zero                # clear all flags
++    fneg.s ft1, fs5
++    fcvt.w.s a0, ft1
++    jal  ra, check
++
++    # case 30: fcvt.wu.s(3e9) -> 3000000000, exact
++    fsflags zero                # clear all flags
++    fcvt.wu.s a0, fs5
++    jal  ra, check
++
++    # case 31: fcvt.s.w(2^24+1, rne) -> 2^24, NX
++    fsflags zero                # clear all flags
++    fcvt.s.w ft0, s4, rne
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 32: fcvt.s.w(2^24+1, rmm) -> 2^24+2, NX
++    fsflags zero                # clear all flags
++    fcvt.s.w ft0, s4, rmm
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 33: fcvt.s.w(2^24+1, rup) -> 2^24+2, NX
++    fsflags zero                # clear all flags
++    fcvt.s.w ft0, s4, rup
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 34: fcvt.s.w(-1) -> -1.0, exact
++    fsflags zero                # clear all flags
++    fcvt.s.w ft0, s5
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 35: fcvt.s.wu(0xffffffff, rne) -> 2^32, NX
++    fsflags zero                # clear all flags
++    fcvt.s.wu ft0, s5, rne
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 36: fcvt.s.wu(0xffffffff, rtz) -> largest float below 2^32, NX
++    fsflags zero                # clear all flags
++    fcvt.s.wu ft0, s5, rtz
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    mv   a0, s0
++    addi a7, zero, 1
++    ecall                       # print the number of failed cases: 0
++    addi a7, zero, 10
++    ecall
++
++
++# check: a0 = result bits. Reads the accrued flags, compares both against
++# the next row of the expected table, and records any mismatch:
++#   s0 = number of failed cases, s1 = bitmask of failed cases, s2 = cases run
++check:
++    frflags a1                  # the flags the operation under test raised
++    lw   t5, 0(s3)              # expected result
++    lw   t6, 4(s3)              # expected flags
++    bne  a0, t5, bad
++    bne  a1, t6, bad
++    j    next
++bad:
++    addi s0, s0, 1
++    addi t5, zero, 1
++    sll  t5, t5, s2
++    or   s1, s1, t5
++next:
++    addi s3, s3, 8
++    addi s2, s2, 1
++    ret
++
++.data
++consts:
++    .float 2.5, -2.5, 3.5, 1.0
++    .word 0x33800000            # 2^-24
++    .float 3e9
++    .word 0x7fc00000            # quiet NaN
++expected:
++    .word 0x00000002, 0x01        #  0: fcvt.w.s(2.5, rne) -> 2
++    .word 0x00000002, 0x01        #  1: fcvt.w.s(2.5, rtz) -> 2
++    .word 0x00000002, 0x01        #  2: fcvt.w.s(2.5, rdn) -> 2
++    .word 0x00000003, 0x01        #  3: fcvt.w.s(2.5, rup) -> 3
++    .word 0x00000003, 0x01        #  4: fcvt.w.s(2.5, rmm) -> 3
++    .word 0xfffffffe, 0x01        #  5: fcvt.w.s(-2.5, rne) -> -2
++    .word 0xfffffffe, 0x01        #  6: fcvt.w.s(-2.5, rtz) -> -2
++    .word 0xfffffffd, 0x01        #  7: fcvt.w.s(-2.5, rdn) -> -3
++    .word 0xfffffffe, 0x01        #  8: fcvt.w.s(-2.5, rup) -> -2
++    .word 0xfffffffd, 0x01        #  9: fcvt.w.s(-2.5, rmm) -> -3
++    .word 0x00000004, 0x01        # 10: fcvt.w.s(3.5, rne) -> 4
++    .word 0x00000003, 0x01        # 11: fcvt.w.s(3.5, rtz) -> 3
++    .word 0x00000003, 0x01        # 12: fcvt.w.s(3.5, rdn) -> 3
++    .word 0x00000004, 0x01        # 13: fcvt.w.s(3.5, rup) -> 4
++    .word 0x00000004, 0x01        # 14: fcvt.w.s(3.5, rmm) -> 4
++    .word 0xfffffffe, 0x01        # 15: frm=rne, fcvt.w.s(-2.5) with no rm operand -> -2
++    .word 0xfffffffe, 0x01        # 16: frm=rtz, fcvt.w.s(-2.5) with no rm operand -> -2
++    .word 0xfffffffd, 0x01        # 17: frm=rdn, fcvt.w.s(-2.5) with no rm operand -> -3
++    .word 0xfffffffe, 0x01        # 18: frm=rup, fcvt.w.s(-2.5) with no rm operand -> -2
++    .word 0xfffffffd, 0x01        # 19: frm=rmm, fcvt.w.s(-2.5) with no rm operand -> -3
++    .word 0x3f800000, 0x01        # 20: 1 + 2^-24 under rne: the tie goes to even, 1.0
++    .word 0x3f800001, 0x01        # 21: 1 + 2^-24 under rmm: the tie goes away, 1.0000001
++    .word 0x3f800000, 0x01        # 22: 1 + 2^-24 under rtz -> 1.0
++    .word 0x3f800001, 0x01        # 23: 1 + 2^-24 under rup -> 1.0000001
++    .word 0x00000000, 0x10        # 24: fcvt.wu.s(-2.5) -> 0, NV only (clipped, not inexact)
++    .word 0x00000003, 0x01        # 25: fcvt.wu.s(2.5, rup) -> 3
++    .word 0x7fffffff, 0x10        # 26: fcvt.w.s(NaN) -> INT_MAX, NV
++    .word 0xffffffff, 0x10        # 27: fcvt.wu.s(NaN) -> UINT_MAX, NV
++    .word 0x7fffffff, 0x10        # 28: fcvt.w.s(3e9) -> saturates at INT_MAX, NV
++    .word 0x80000000, 0x10        # 29: fcvt.w.s(-3e9) -> saturates at INT_MIN, NV
++    .word 0xb2d05e00, 0x00        # 30: fcvt.wu.s(3e9) -> 3000000000, exact
++    .word 0x4b800000, 0x01        # 31: fcvt.s.w(2^24+1, rne) -> 2^24, NX
++    .word 0x4b800001, 0x01        # 32: fcvt.s.w(2^24+1, rmm) -> 2^24+2, NX
++    .word 0x4b800001, 0x01        # 33: fcvt.s.w(2^24+1, rup) -> 2^24+2, NX
++    .word 0xbf800000, 0x00        # 34: fcvt.s.w(-1) -> -1.0, exact
++    .word 0x4f800000, 0x01        # 35: fcvt.s.wu(0xffffffff, rne) -> 2^32, NX
++    .word 0x4f7fffff, 0x01        # 36: fcvt.s.wu(0xffffffff, rtz) -> largest float below 2^32, NX
+
+--- /dev/null
++++ review_v4/reference_review/tests/t2_nested_loops.s
+--- 
++++ 
+@@ -0,0 +1,30 @@
++# t2_nested_loops.s -- Lab Sheet 4. An inner loop of 3 iterations run 4 times.
++# (Reconstructed from the sheet's description; the original file was not
++# part of the handout. Branch outcomes and instruction count match.)
++#   inner branch: T T N  T T N  T T N  T T N     (12 executions)
++#   outer branch: T T T N                        ( 4 executions)
++#   52 instructions retired, 16 branches
++#   mispredicts: not-taken 11, btfn 5, 1bit 10, 2bit 7
++#   cycles:      78, 66, 76, 70
++# Prints 22  (4 x 3 from the inner counts, plus 4+3+2+1 from the outer).
++
++.text
++.globl main
++main:
++    addi t0, zero, 4      # outer counter
++    addi t2, zero, 0      # total
++    addi t3, zero, 3      # inner trip count
++outer:
++    addi t1, zero, 0      # j = 0
++inner:
++    addi t1, t1, 1        # j++
++    bne  t1, t3, inner    # backward: taken twice, then falls out
++    add  t2, t2, t1       # total += 3
++    add  t2, t2, t0       # total += outer counter
++    addi t0, t0, -1
++    bne  t0, zero, outer  # backward: taken three times
++    mv   a0, t2
++    addi a7, zero, 1
++    ecall                 # print 22
++    addi a7, zero, 10
++    ecall                 # exit
+
+--- /dev/null
++++ review_v4/reference_review/tests/t3_alternating.s
+--- 
++++ 
+@@ -0,0 +1,30 @@
++# t3_alternating.s -- Lab Sheet 4. A forward branch whose outcome alternates
++# T N T N T N T N: the pattern no single-branch history can represent.
++# (Reconstructed from the sheet's description; the original file was not
++# part of the handout. Branch outcomes and instruction count match.)
++#   forward branch : T N T N T N T N   (8 executions)
++#   loop branch    : T T T T T T T N   (8 executions)
++#   50 instructions retired, 16 branches, 4 jal
++#   mispredicts: not-taken 11, btfn 5, 1bit 10, 2bit 10
++#   cycles:      76, 64, 74, 74
++# Prints 44: t3 counts odd iterations (4), t4 counts even ones (4) -> 4*10+4.
++
++.text
++.globl main
++main:
++    addi t1, zero, 8      # loop bound (t0 = i starts at 0 from reset)
++loop:
++    andi t2, t0, 1        # t2 = i & 1
++    beq  t2, zero, even   # FORWARD branch: taken when i is even
++    addi t3, t3, 10       # odd iteration
++    j    join
++even:
++    addi t4, t4, 1        # even iteration
++join:
++    addi t0, t0, 1        # i++
++    bne  t0, t1, loop     # backward loop branch
++    add  a0, t3, t4
++    addi a7, zero, 1
++    ecall                 # print 44
++    addi a7, zero, 10
++    ecall                 # exit
+
+--- /dev/null
++++ review_v4/reference_review/tests/t3_special_values.s
+--- 
++++ 
+@@ -0,0 +1,276 @@
++# t3_special_values.s -- the special-value reference of Lab Sheet 5's
++# appendix, one case at a time with each flag isolated, plus a few more.
++# Self-checking: every case clears fflags, runs one operation, then compares
++# the result bits AND the flags it raised against a table of expected values
++# taken from the sheet / the RISC-V F specification.
++#   s0 = number of failed cases (0 when everything is right; also printed)
++#   s1 = bitmask of failed cases        s2 = number of cases run (29)
++# The ten fclass results are left in t0-t4 and a2-a6 at the end.
++
++.text
++.globl main
++main:
++    la   gp, consts
++    flw  fs0, 0(gp)             # +0.0
++    flw  fs1, 4(gp)             # 1.0
++    flw  fs2, 8(gp)             # FLT_MAX
++    flw  fs3, 12(gp)            # FLT_MIN (smallest normal)
++    flw  fs4, 16(gp)            # smallest subnormal
++    flw  fs5, 20(gp)            # +inf
++    flw  fs6, 24(gp)            # quiet NaN
++    flw  fs7, 28(gp)            # signalling NaN
++    flw  fs8, 32(gp)            # -1.0
++    flw  fs9, 36(gp)            # -0.0
++    fneg.s fs10, fs5            # -inf
++    fneg.s fs11, fs4            # -smallest subnormal
++    la   s3, expected
++
++    # case  0: 0.0 / 0.0 -> canonical NaN, NV
++    fsflags zero                # clear all flags
++    fdiv.s ft0, fs0, fs0
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  1: 1.0 / 0.0 -> +inf, DZ
++    fsflags zero                # clear all flags
++    fdiv.s ft0, fs1, fs0
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  2: FLT_MAX + FLT_MAX -> +inf, OF NX
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs2, fs2
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  3: FLT_MIN * FLT_MIN -> +0, UF NX
++    fsflags zero                # clear all flags
++    fmul.s ft0, fs3, fs3
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  4: min subnormal * 1.0 -> itself, exact
++    fsflags zero                # clear all flags
++    fmul.s ft0, fs4, fs1
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  5: inf - inf -> canonical NaN, NV
++    fsflags zero                # clear all flags
++    fsub.s ft0, fs5, fs5
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  6: qNaN + 1.0 -> canonical NaN, quiet
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs6, fs1
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  7: sNaN + 1.0 -> canonical NaN, NV
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs7, fs1
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  8: sqrt(-1.0) -> canonical NaN, NV
++    fsflags zero                # clear all flags
++    fsqrt.s ft0, fs8
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  9: fmadd(inf, 0.0, qNaN) -> NaN, NV (RISC-V rule)
++    fsflags zero                # clear all flags
++    fmadd.s ft0, fs5, fs0, fs6
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 10: fmin(qNaN, 1.0) -> 1.0: a NaN never wins
++    fsflags zero                # clear all flags
++    fmin.s ft0, fs6, fs1
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 11: fmin(sNaN, 1.0) -> 1.0, NV
++    fsflags zero                # clear all flags
++    fmin.s ft0, fs7, fs1
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 12: fmin(qNaN, qNaN) -> canonical NaN
++    fsflags zero                # clear all flags
++    fmin.s ft0, fs6, fs6
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 13: fmin(-0.0, +0.0) -> -0.0
++    fsflags zero                # clear all flags
++    fmin.s ft0, fs9, fs0
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 14: fmax(-0.0, +0.0) -> +0.0
++    fsflags zero                # clear all flags
++    fmax.s ft0, fs9, fs0
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 15: feq(qNaN, qNaN) -> 0, quiet compare
++    fsflags zero                # clear all flags
++    feq.s a0, fs6, fs6
++    jal  ra, check
++
++    # case 16: flt(qNaN, 1.0) -> 0, NV
++    fsflags zero                # clear all flags
++    flt.s a0, fs6, fs1
++    jal  ra, check
++
++    # case 17: feq(sNaN, 1.0) -> 0, NV
++    fsflags zero                # clear all flags
++    feq.s a0, fs7, fs1
++    jal  ra, check
++
++    # case 18: fneg(sNaN) -> 0xffa00000: a bit operation
++    fsflags zero                # clear all flags
++    fneg.s ft0, fs7
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 19: fle(1.0, sNaN) -> 0, NV
++    fsflags zero                # clear all flags
++    fle.s a0, fs1, fs7
++    jal  ra, check
++
++    # case 20: feq(-0.0, +0.0) -> 1
++    fsflags zero                # clear all flags
++    feq.s a0, fs9, fs0
++    jal  ra, check
++
++    # case 21: flt(-1.0, 1.0) -> 1
++    fsflags zero                # clear all flags
++    flt.s a0, fs8, fs1
++    jal  ra, check
++
++    # case 22: fmax(1.0, -1.0) -> 1.0
++    fsflags zero                # clear all flags
++    fmax.s ft0, fs1, fs8
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 23: fabs(-1.0) -> 1.0
++    fsflags zero                # clear all flags
++    fabs.s ft0, fs8
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 24: fsgnj(1.0, -0.0) -> -1.0
++    fsflags zero                # clear all flags
++    fsgnj.s ft0, fs1, fs9
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 25: fsgnjx(-1.0, -0.0) -> 1.0
++    fsflags zero                # clear all flags
++    fsgnjx.s ft0, fs8, fs9
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 26: sqrt(-0.0) -> -0.0, exact
++    fsflags zero                # clear all flags
++    fsqrt.s ft0, fs9
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 27: inf * 0.0 -> canonical NaN, NV
++    fsflags zero                # clear all flags
++    fmul.s ft0, fs5, fs0
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 28: 1.0 / inf -> +0, exact
++    fsflags zero                # clear all flags
++    fdiv.s ft0, fs1, fs5
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # ---- fclass.s: one-hot class of each kind of value ------------------
++    fclass.s t0, fs10           # -inf          -> 1 << 0
++    fclass.s t1, fs8            # -normal       -> 1 << 1
++    fclass.s t2, fs11           # -subnormal    -> 1 << 2
++    fclass.s t3, fs9            # -0            -> 1 << 3
++    fclass.s t4, fs0            # +0            -> 1 << 4
++    fclass.s a2, fs4            # +subnormal    -> 1 << 5
++    fclass.s a3, fs1            # +normal       -> 1 << 6
++    fclass.s a4, fs5            # +inf          -> 1 << 7
++    fclass.s a5, fs7            # signalling NaN-> 1 << 8
++    fclass.s a6, fs6            # quiet NaN     -> 1 << 9
++    fsflags zero                # leave fcsr clean: the cases above were deliberate
++
++    mv   a0, s0
++    addi a7, zero, 1
++    ecall                       # print the number of failed cases: 0
++    addi a7, zero, 10
++    ecall
++
++
++# check: a0 = result bits. Reads the accrued flags, compares both against
++# the next row of the expected table, and records any mismatch:
++#   s0 = number of failed cases, s1 = bitmask of failed cases, s2 = cases run
++check:
++    frflags a1                  # the flags the operation under test raised
++    lw   t5, 0(s3)              # expected result
++    lw   t6, 4(s3)              # expected flags
++    bne  a0, t5, bad
++    bne  a1, t6, bad
++    j    next
++bad:
++    addi s0, s0, 1
++    addi t5, zero, 1
++    sll  t5, t5, s2
++    or   s1, s1, t5
++next:
++    addi s3, s3, 8
++    addi s2, s2, 1
++    ret
++
++.data
++consts:
++    .float 0.0, 1.0
++    .word 0x7f7fffff            # FLT_MAX
++    .word 0x00800000            # FLT_MIN
++    .word 0x00000001            # smallest subnormal
++    .word 0x7f800000            # +inf
++    .word 0x7fc00000            # canonical (quiet) NaN
++    .word 0x7fa00000            # a signalling NaN: no decimal literal denotes one
++    .float -1.0
++    .word 0x80000000            # -0.0
++expected:
++    .word 0x7fc00000, 0x10        #  0: 0.0 / 0.0 -> canonical NaN, NV
++    .word 0x7f800000, 0x08        #  1: 1.0 / 0.0 -> +inf, DZ
++    .word 0x7f800000, 0x05        #  2: FLT_MAX + FLT_MAX -> +inf, OF NX
++    .word 0x00000000, 0x03        #  3: FLT_MIN * FLT_MIN -> +0, UF NX
++    .word 0x00000001, 0x00        #  4: min subnormal * 1.0 -> itself, exact
++    .word 0x7fc00000, 0x10        #  5: inf - inf -> canonical NaN, NV
++    .word 0x7fc00000, 0x00        #  6: qNaN + 1.0 -> canonical NaN, quiet
++    .word 0x7fc00000, 0x10        #  7: sNaN + 1.0 -> canonical NaN, NV
++    .word 0x7fc00000, 0x10        #  8: sqrt(-1.0) -> canonical NaN, NV
++    .word 0x7fc00000, 0x10        #  9: fmadd(inf, 0.0, qNaN) -> NaN, NV (RISC-V rule)
++    .word 0x3f800000, 0x00        # 10: fmin(qNaN, 1.0) -> 1.0: a NaN never wins
++    .word 0x3f800000, 0x10        # 11: fmin(sNaN, 1.0) -> 1.0, NV
++    .word 0x7fc00000, 0x00        # 12: fmin(qNaN, qNaN) -> canonical NaN
++    .word 0x80000000, 0x00        # 13: fmin(-0.0, +0.0) -> -0.0
++    .word 0x00000000, 0x00        # 14: fmax(-0.0, +0.0) -> +0.0
++    .word 0x00000000, 0x00        # 15: feq(qNaN, qNaN) -> 0, quiet compare
++    .word 0x00000000, 0x10        # 16: flt(qNaN, 1.0) -> 0, NV
++    .word 0x00000000, 0x10        # 17: feq(sNaN, 1.0) -> 0, NV
++    .word 0xffa00000, 0x00        # 18: fneg(sNaN) -> 0xffa00000: a bit operation
++    .word 0x00000000, 0x10        # 19: fle(1.0, sNaN) -> 0, NV
++    .word 0x00000001, 0x00        # 20: feq(-0.0, +0.0) -> 1
++    .word 0x00000001, 0x00        # 21: flt(-1.0, 1.0) -> 1
++    .word 0x3f800000, 0x00        # 22: fmax(1.0, -1.0) -> 1.0
++    .word 0x3f800000, 0x00        # 23: fabs(-1.0) -> 1.0
++    .word 0xbf800000, 0x00        # 24: fsgnj(1.0, -0.0) -> -1.0
++    .word 0x3f800000, 0x00        # 25: fsgnjx(-1.0, -0.0) -> 1.0
++    .word 0x80000000, 0x00        # 26: sqrt(-0.0) -> -0.0, exact
++    .word 0x7fc00000, 0x10        # 27: inf * 0.0 -> canonical NaN, NV
++    .word 0x00000000, 0x00        # 28: 1.0 / inf -> +0, exact
+
+--- /dev/null
++++ review_v4/reference_review/tests/t4_calls.s
+--- 
++++ 
+@@ -0,0 +1,41 @@
++# t4_calls.s -- calls and returns. jal is redirected in IF and costs nothing;
++# jalr (every `ret`) is never predicted and costs 2 cycles, whatever the
++# predictor. The stack reloads give load-use stalls.
++# (Lab Sheet 4's own t4_calls.s was not part of the handout; this is a
++# stand-in written for this simulator, so the sheet's 219-instruction figures
++# do not apply to it.)
++# Prints 63:  sum over i = 6..1 of (2i + i).
++
++.text
++.globl main
++main:
++    li   sp, 0x8000       # stack top
++    addi s0, zero, 0      # accumulator
++    addi s1, zero, 6      # loop counter
++loop:
++    mv   a0, s1
++    jal  ra, f            # call f(i) -> a0 = 3i
++    add  s0, s0, a0
++    addi s1, s1, -1
++    bne  s1, zero, loop
++    mv   a0, s0
++    addi a7, zero, 1
++    ecall                 # print 63
++    addi a7, zero, 10
++    ecall                 # exit
++
++# f(x) = twice(x) + x. Not a leaf: saves ra and its argument on the stack.
++f:
++    addi sp, sp, -8
++    sw   ra, 4(sp)
++    sw   a0, 0(sp)
++    jal  ra, twice        # a0 = 2x
++    lw   t0, 0(sp)        # reload x
++    add  a0, a0, t0       # load-use              -> a0 = 3x
++    lw   ra, 4(sp)
++    addi sp, sp, 8
++    ret
++
++twice:
++    slli a0, a0, 1
++    ret
+
+--- /dev/null
++++ review_v4/reference_review/tests/t4_fp_program.s
+--- 
++++ 
+@@ -0,0 +1,80 @@
++# t4_fp_program.s -- three small FP kernels. Each result is scaled by 1000
++# and converted to an integer for printing, so the program prints
++#     12000014141000
++# i.e. 120000 (a dot product of 120), 1414 (Newton's method for sqrt(2),
++# 1.4142135) and 1000 (a Horner evaluation giving 1.0).
++# FP code is dependence-heavy: every instruction of the Newton and Horner
++# chains consumes the previous result, which is why forwarding matters more
++# here than anywhere else.
++# (Lab Sheet 5's own t4_fp_program.s was not part of the handout; this
++# stand-in computes the same three results and prints the same string, but
++# its instruction and cycle counts are its own.)
++
++.text
++.globl main
++main:
++    la   s0, consts
++    flw  fs0, 0(s0)             # 1000.0
++
++    # ---- kernel 1: dot product of two 8-element vectors -> 120.0 --------
++    la   a0, vec_a
++    la   a1, vec_b
++    addi t0, zero, 8
++    fmv.w.x fa0, zero           # acc = 0.0
++dot:
++    flw  ft0, 0(a0)
++    flw  ft1, 0(a1)
++    fmadd.s fa0, ft0, ft1, fa0  # acc += a[i] * b[i]   (load-use on ft1)
++    addi a0, a0, 4
++    addi a1, a1, 4
++    addi t0, t0, -1
++    bne  t0, zero, dot
++    fmul.s ft2, fa0, fs0
++    fcvt.w.s a0, ft2
++    addi a7, zero, 1
++    ecall                       # print 120000
++
++    # ---- kernel 2: Newton's method, x <- 0.5 * (x + 2/x) -> sqrt(2) ----
++    flw  fs1, 4(s0)             # 2.0
++    flw  fs2, 8(s0)             # 0.5
++    fmv.s fa1, fs1              # x0 = 2.0
++    addi t0, zero, 6
++newton:
++    fdiv.s ft0, fs1, fa1        # 2 / x
++    fadd.s ft0, ft0, fa1        # x + 2/x
++    fmul.s fa1, ft0, fs2        # * 0.5
++    addi t0, t0, -1
++    bne  t0, zero, newton
++    fmul.s ft2, fa1, fs0
++    fcvt.w.s a0, ft2
++    addi a7, zero, 1
++    ecall                       # print 1414
++
++    # ---- kernel 3: Horner, p(x) = 2x^3 - 3x^2 + x + 1 at x = 1 -> 1.0 --
++    la   a2, poly
++    flw  fa3, 12(s0)            # x = 1.0
++    flw  fa2, 0(a2)             # acc = leading coefficient
++    addi t0, zero, 3
++horner:
++    addi a2, a2, 4
++    flw  ft0, 0(a2)
++    fmadd.s fa2, fa2, fa3, ft0  # acc = acc * x + c[i]
++    addi t0, t0, -1
++    bne  t0, zero, horner
++    fmul.s ft2, fa2, fs0
++    fcvt.w.s a0, ft2
++    addi a7, zero, 1
++    ecall                       # print 1000
++
++    addi a7, zero, 10
++    ecall
++
++.data
++consts:
++    .float 1000.0, 2.0, 0.5, 1.0
++vec_a:
++    .float 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0
++vec_b:
++    .float 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0
++poly:
++    .float 2.0, -3.0, 1.0, 1.0
+
+--- /dev/null
++++ review_v4/reference_review/tests/t5_precise_exit.s
+--- 
++++ 
+@@ -0,0 +1,25 @@
++# t5_precise_exit.s -- precise state at exit.
++# The instructions that follow the final ecall are fetched, decoded and even
++# executed in EX before the ecall reaches WB and stops the machine. They must
++# leave no trace: no register write, no memory write, and no fcsr flag --
++# fcsr is written in EX, so the pipeline has to put it back.
++# Prints 7. The oracle ends with fcsr = 0 and the word at `cell` still 7.
++
++.text
++.globl main
++main:
++    la   gp, cell
++    lw   a0, 0(gp)        # a0 = 7
++    addi a7, zero, 1
++    ecall                 # print 7
++    addi a7, zero, 10
++    ecall                 # exit -- nothing below may take effect
++    fdiv.s ft0, ft1, ft1  # 0.0 / 0.0 would raise NV in EX
++    sw   zero, 0(gp)      # would overwrite the 7
++    addi a0, zero, 99     # would change a0
++    fsqrt.s ft2, ft0
++    jal  zero, main
++
++.data
++cell:
++    .word 7
+
+--- /dev/null
++++ review_v4/tests/m_ext.s
+--- 
++++ 
+@@ -0,0 +1,36 @@
++# m_ext.s -- the RV32M extension, including the two defined corner cases of
++# division (by zero, and INT_MIN / -1). No pipeline change was needed for any
++# of these instructions: they arrive through the ISA registry.
++# Prints 42.
++
++.text
++.globl main
++main:
++    addi t0, zero, 6
++    addi t1, zero, 7
++    mul  s0, t0, t1       # 42
++    addi t2, zero, -3
++    mul  s1, t0, t2       # -18            = 0xffffffee
++    li   t3, 0x7fffffff
++    mulh   s2, t3, t3     # high(0x7fffffff^2)        = 0x3fffffff
++    mulhu  s3, t2, t2     # high(0xfffffffd^2)        = 0xfffffffa
++    mulhsu s4, t2, t3     # high(-3 * 0x7fffffff)     = 0xfffffffe
++    addi t4, zero, 100
++    div  s5, t4, t1       # 14
++    rem  s6, t4, t1       # 2
++    div  s7, t4, t2       # -33            = 0xffffffdf
++    rem  s8, t4, t2       # 1   (sign follows the dividend)
++    divu s9, t2, t1       # 0xfffffffd / 7 = 0x24924924
++    remu s10, t2, t1      # 0xfffffffd % 7 = 1
++    div  s11, t4, zero    # divide by zero -> all ones
++    rem  a1, t4, zero     # ... and the remainder is the dividend: 100
++    li   t5, 0x80000000
++    addi t6, zero, -1
++    div  a2, t5, t6       # overflow: INT_MIN / -1 = INT_MIN
++    rem  a3, t5, t6       # ... remainder 0
++    divu a4, t4, zero     # 0xffffffff
++    mv   a0, s0
++    addi a7, zero, 1
++    ecall                 # print 42
++    addi a7, zero, 10
++    ecall
+
+--- /dev/null
++++ review_v4/tests/t1_fp_arith.s
+--- 
++++ 
+@@ -0,0 +1,47 @@
++# t1_fp_arith.s -- loads, stores, moves and the arithmetic instructions.
++# FP dependences are handled by exactly the Lab 3 machinery: the
++# fadd -> fmul pair forwards from EX/MEM, and flw -> fmul is the program's
++# single load-use stall.
++# (Lab Sheet 5's own test programs were not part of the handout; this is a
++# stand-in written for this simulator, so the sheet's cycle counts do not
++# apply to it.)
++# Prints 14.
++
++.text
++.globl main
++main:
++    la   a0, vals
++    flw  fs1, 0(a0)             # 1.5
++    flw  fs2, 4(a0)             # 2.25
++    fadd.s fs0, fs1, fs2        # 3.75        produces fs0
++    fmul.s fs3, fs0, fs0        # 14.0625     consumes fs0 one instruction later
++    flw  fs4, 8(a0)             # 3.0
++    fmul.s fs5, fs4, fs4        # 9.0         LOAD-USE: one stall, then MEM/WB
++    fsub.s fs6, fs5, fs1        # 7.5
++    fdiv.s fs7, fs6, fs4        # 2.5
++    fsqrt.s fs8, fs5            # 3.0
++    fmadd.s fs9, fs1, fs2, fs4  # 1.5*2.25 + 3.0 = 6.375   (three sources)
++    fmsub.s fs10, fs1, fs2, fs4 # 1.5*2.25 - 3.0 = 0.375
++    fnmsub.s fs11, fs1, fs2, fs4 # -(1.5*2.25) + 3.0 = -0.375
++    fnmadd.s ft8, fs1, fs2, fs4  # -(1.5*2.25) - 3.0 = -6.375
++    fdiv.s ft0, fs1, fs4        # 0.5: exact
++    fdiv.s ft1, fs2, fs4        # 0.75: exact
++    fdiv.s ft2, fs4, fs1        # 2.0: exact
++    fdiv.s ft3, fs1, fs0        # 1.5/3.75 = 0.4: INEXACT -> NX
++    fmv.s  ft4, fs9             # 6.375
++    fneg.s ft5, fs9             # -6.375
++    fabs.s ft6, ft5             # 6.375
++    fsw  fs3, 12(a0)            # store 14.0625 ...
++    lw   t0, 12(a0)             # ... and read its bits back as an integer
++    fmv.x.w t1, fs9             # raw bits of 6.375
++    fmv.w.x ft7, t0             # and back into the f file
++    fcvt.w.s a0, fs3, rtz       # 14 (inexact, but NX is already set)
++    addi a7, zero, 1
++    ecall                       # print 14
++    addi a7, zero, 10
++    ecall
++
++.data
++vals:
++    .float 1.5, 2.25, 3.0
++    .word 0
+
+--- /dev/null
++++ review_v4/tests/t2_conversions.s
+--- 
++++ 
+@@ -0,0 +1,301 @@
++# t2_conversions.s -- conversions and rounding. Exercises every rounding
++# mode both statically (the rm operand) and dynamically (fcsr.frm set with
++# fsrm, then an instruction with no rm operand), the saturating out-of-range
++# cases, and the round-to-nearest-max-magnitude tie.
++# Self-checking, exactly like t3_special_values.s:
++#   s0 = number of failed cases (0 when everything is right; also printed)
++#   s1 = bitmask of failed cases (cases 0-31)   s2 = number of cases run (37)
++
++.text
++.globl main
++main:
++    la   gp, consts
++    flw  fs0, 0(gp)             # 2.5
++    flw  fs1, 4(gp)             # -2.5
++    flw  fs2, 8(gp)             # 3.5
++    flw  fs3, 12(gp)            # 1.0
++    flw  fs4, 16(gp)            # 2^-24: half an ulp of 1.0
++    flw  fs5, 20(gp)            # 3e9: too big for int32, fits uint32
++    flw  fs6, 24(gp)            # quiet NaN
++    li   s4, 16777217           # 2^24 + 1: needs 25 significant bits
++    addi s5, zero, -1           # 0xffffffff
++    la   s3, expected
++
++    # case  0: fcvt.w.s(2.5, rne) -> 2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs0, rne
++    jal  ra, check
++
++    # case  1: fcvt.w.s(2.5, rtz) -> 2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs0, rtz
++    jal  ra, check
++
++    # case  2: fcvt.w.s(2.5, rdn) -> 2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs0, rdn
++    jal  ra, check
++
++    # case  3: fcvt.w.s(2.5, rup) -> 3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs0, rup
++    jal  ra, check
++
++    # case  4: fcvt.w.s(2.5, rmm) -> 3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs0, rmm
++    jal  ra, check
++
++    # case  5: fcvt.w.s(-2.5, rne) -> -2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs1, rne
++    jal  ra, check
++
++    # case  6: fcvt.w.s(-2.5, rtz) -> -2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs1, rtz
++    jal  ra, check
++
++    # case  7: fcvt.w.s(-2.5, rdn) -> -3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs1, rdn
++    jal  ra, check
++
++    # case  8: fcvt.w.s(-2.5, rup) -> -2
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs1, rup
++    jal  ra, check
++
++    # case  9: fcvt.w.s(-2.5, rmm) -> -3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs1, rmm
++    jal  ra, check
++
++    # case 10: fcvt.w.s(3.5, rne) -> 4
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs2, rne
++    jal  ra, check
++
++    # case 11: fcvt.w.s(3.5, rtz) -> 3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs2, rtz
++    jal  ra, check
++
++    # case 12: fcvt.w.s(3.5, rdn) -> 3
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs2, rdn
++    jal  ra, check
++
++    # case 13: fcvt.w.s(3.5, rup) -> 4
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs2, rup
++    jal  ra, check
++
++    # case 14: fcvt.w.s(3.5, rmm) -> 4
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs2, rmm
++    jal  ra, check
++
++    # case 15: frm=rne, fcvt.w.s(-2.5) with no rm operand -> -2
++    fsflags zero                # clear all flags
++    addi t0, zero, 0
++    fsrm t0
++    fcvt.w.s a0, fs1
++    jal  ra, check
++
++    # case 16: frm=rtz, fcvt.w.s(-2.5) with no rm operand -> -2
++    fsflags zero                # clear all flags
++    addi t0, zero, 1
++    fsrm t0
++    fcvt.w.s a0, fs1
++    jal  ra, check
++
++    # case 17: frm=rdn, fcvt.w.s(-2.5) with no rm operand -> -3
++    fsflags zero                # clear all flags
++    addi t0, zero, 2
++    fsrm t0
++    fcvt.w.s a0, fs1
++    jal  ra, check
++
++    # case 18: frm=rup, fcvt.w.s(-2.5) with no rm operand -> -2
++    fsflags zero                # clear all flags
++    addi t0, zero, 3
++    fsrm t0
++    fcvt.w.s a0, fs1
++    jal  ra, check
++
++    # case 19: frm=rmm, fcvt.w.s(-2.5) with no rm operand -> -3
++    fsflags zero                # clear all flags
++    addi t0, zero, 4
++    fsrm t0
++    fcvt.w.s a0, fs1
++    jal  ra, check
++
++    # case 20: 1 + 2^-24 under rne: the tie goes to even, 1.0
++    fsflags zero                # clear all flags
++    fsrm zero                   # back to rne
++    fadd.s ft0, fs3, fs4, rne
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 21: 1 + 2^-24 under rmm: the tie goes away, 1.0000001
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs3, fs4, rmm
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 22: 1 + 2^-24 under rtz -> 1.0
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs3, fs4, rtz
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 23: 1 + 2^-24 under rup -> 1.0000001
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs3, fs4, rup
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 24: fcvt.wu.s(-2.5) -> 0, NV only (clipped, not inexact)
++    fsflags zero                # clear all flags
++    fcvt.wu.s a0, fs1, rne
++    jal  ra, check
++
++    # case 25: fcvt.wu.s(2.5, rup) -> 3
++    fsflags zero                # clear all flags
++    fcvt.wu.s a0, fs0, rup
++    jal  ra, check
++
++    # case 26: fcvt.w.s(NaN) -> INT_MAX, NV
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs6
++    jal  ra, check
++
++    # case 27: fcvt.wu.s(NaN) -> UINT_MAX, NV
++    fsflags zero                # clear all flags
++    fcvt.wu.s a0, fs6
++    jal  ra, check
++
++    # case 28: fcvt.w.s(3e9) -> saturates at INT_MAX, NV
++    fsflags zero                # clear all flags
++    fcvt.w.s a0, fs5
++    jal  ra, check
++
++    # case 29: fcvt.w.s(-3e9) -> saturates at INT_MIN, NV
++    fsflags zero                # clear all flags
++    fneg.s ft1, fs5
++    fcvt.w.s a0, ft1
++    jal  ra, check
++
++    # case 30: fcvt.wu.s(3e9) -> 3000000000, exact
++    fsflags zero                # clear all flags
++    fcvt.wu.s a0, fs5
++    jal  ra, check
++
++    # case 31: fcvt.s.w(2^24+1, rne) -> 2^24, NX
++    fsflags zero                # clear all flags
++    fcvt.s.w ft0, s4, rne
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 32: fcvt.s.w(2^24+1, rmm) -> 2^24+2, NX
++    fsflags zero                # clear all flags
++    fcvt.s.w ft0, s4, rmm
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 33: fcvt.s.w(2^24+1, rup) -> 2^24+2, NX
++    fsflags zero                # clear all flags
++    fcvt.s.w ft0, s4, rup
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 34: fcvt.s.w(-1) -> -1.0, exact
++    fsflags zero                # clear all flags
++    fcvt.s.w ft0, s5
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 35: fcvt.s.wu(0xffffffff, rne) -> 2^32, NX
++    fsflags zero                # clear all flags
++    fcvt.s.wu ft0, s5, rne
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 36: fcvt.s.wu(0xffffffff, rtz) -> largest float below 2^32, NX
++    fsflags zero                # clear all flags
++    fcvt.s.wu ft0, s5, rtz
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    mv   a0, s0
++    addi a7, zero, 1
++    ecall                       # print the number of failed cases: 0
++    addi a7, zero, 10
++    ecall
++
++
++# check: a0 = result bits. Reads the accrued flags, compares both against
++# the next row of the expected table, and records any mismatch:
++#   s0 = number of failed cases, s1 = bitmask of failed cases, s2 = cases run
++check:
++    frflags a1                  # the flags the operation under test raised
++    lw   t5, 0(s3)              # expected result
++    lw   t6, 4(s3)              # expected flags
++    bne  a0, t5, bad
++    bne  a1, t6, bad
++    j    next
++bad:
++    addi s0, s0, 1
++    addi t5, zero, 1
++    sll  t5, t5, s2
++    or   s1, s1, t5
++next:
++    addi s3, s3, 8
++    addi s2, s2, 1
++    ret
++
++.data
++consts:
++    .float 2.5, -2.5, 3.5, 1.0
++    .word 0x33800000            # 2^-24
++    .float 3e9
++    .word 0x7fc00000            # quiet NaN
++expected:
++    .word 0x00000002, 0x01        #  0: fcvt.w.s(2.5, rne) -> 2
++    .word 0x00000002, 0x01        #  1: fcvt.w.s(2.5, rtz) -> 2
++    .word 0x00000002, 0x01        #  2: fcvt.w.s(2.5, rdn) -> 2
++    .word 0x00000003, 0x01        #  3: fcvt.w.s(2.5, rup) -> 3
++    .word 0x00000003, 0x01        #  4: fcvt.w.s(2.5, rmm) -> 3
++    .word 0xfffffffe, 0x01        #  5: fcvt.w.s(-2.5, rne) -> -2
++    .word 0xfffffffe, 0x01        #  6: fcvt.w.s(-2.5, rtz) -> -2
++    .word 0xfffffffd, 0x01        #  7: fcvt.w.s(-2.5, rdn) -> -3
++    .word 0xfffffffe, 0x01        #  8: fcvt.w.s(-2.5, rup) -> -2
++    .word 0xfffffffd, 0x01        #  9: fcvt.w.s(-2.5, rmm) -> -3
++    .word 0x00000004, 0x01        # 10: fcvt.w.s(3.5, rne) -> 4
++    .word 0x00000003, 0x01        # 11: fcvt.w.s(3.5, rtz) -> 3
++    .word 0x00000003, 0x01        # 12: fcvt.w.s(3.5, rdn) -> 3
++    .word 0x00000004, 0x01        # 13: fcvt.w.s(3.5, rup) -> 4
++    .word 0x00000004, 0x01        # 14: fcvt.w.s(3.5, rmm) -> 4
++    .word 0xfffffffe, 0x01        # 15: frm=rne, fcvt.w.s(-2.5) with no rm operand -> -2
++    .word 0xfffffffe, 0x01        # 16: frm=rtz, fcvt.w.s(-2.5) with no rm operand -> -2
++    .word 0xfffffffd, 0x01        # 17: frm=rdn, fcvt.w.s(-2.5) with no rm operand -> -3
++    .word 0xfffffffe, 0x01        # 18: frm=rup, fcvt.w.s(-2.5) with no rm operand -> -2
++    .word 0xfffffffd, 0x01        # 19: frm=rmm, fcvt.w.s(-2.5) with no rm operand -> -3
++    .word 0x3f800000, 0x01        # 20: 1 + 2^-24 under rne: the tie goes to even, 1.0
++    .word 0x3f800001, 0x01        # 21: 1 + 2^-24 under rmm: the tie goes away, 1.0000001
++    .word 0x3f800000, 0x01        # 22: 1 + 2^-24 under rtz -> 1.0
++    .word 0x3f800001, 0x01        # 23: 1 + 2^-24 under rup -> 1.0000001
++    .word 0x00000000, 0x10        # 24: fcvt.wu.s(-2.5) -> 0, NV only (clipped, not inexact)
++    .word 0x00000003, 0x01        # 25: fcvt.wu.s(2.5, rup) -> 3
++    .word 0x7fffffff, 0x10        # 26: fcvt.w.s(NaN) -> INT_MAX, NV
++    .word 0xffffffff, 0x10        # 27: fcvt.wu.s(NaN) -> UINT_MAX, NV
++    .word 0x7fffffff, 0x10        # 28: fcvt.w.s(3e9) -> saturates at INT_MAX, NV
++    .word 0x80000000, 0x10        # 29: fcvt.w.s(-3e9) -> saturates at INT_MIN, NV
++    .word 0xb2d05e00, 0x00        # 30: fcvt.wu.s(3e9) -> 3000000000, exact
++    .word 0x4b800000, 0x01        # 31: fcvt.s.w(2^24+1, rne) -> 2^24, NX
++    .word 0x4b800001, 0x01        # 32: fcvt.s.w(2^24+1, rmm) -> 2^24+2, NX
++    .word 0x4b800001, 0x01        # 33: fcvt.s.w(2^24+1, rup) -> 2^24+2, NX
++    .word 0xbf800000, 0x00        # 34: fcvt.s.w(-1) -> -1.0, exact
++    .word 0x4f800000, 0x01        # 35: fcvt.s.wu(0xffffffff, rne) -> 2^32, NX
++    .word 0x4f7fffff, 0x01        # 36: fcvt.s.wu(0xffffffff, rtz) -> largest float below 2^32, NX
+
+--- /dev/null
++++ review_v4/tests/t3_special_values.s
+--- 
++++ 
+@@ -0,0 +1,276 @@
++# t3_special_values.s -- the special-value reference of Lab Sheet 5's
++# appendix, one case at a time with each flag isolated, plus a few more.
++# Self-checking: every case clears fflags, runs one operation, then compares
++# the result bits AND the flags it raised against a table of expected values
++# taken from the sheet / the RISC-V F specification.
++#   s0 = number of failed cases (0 when everything is right; also printed)
++#   s1 = bitmask of failed cases        s2 = number of cases run (29)
++# The ten fclass results are left in t0-t4 and a2-a6 at the end.
++
++.text
++.globl main
++main:
++    la   gp, consts
++    flw  fs0, 0(gp)             # +0.0
++    flw  fs1, 4(gp)             # 1.0
++    flw  fs2, 8(gp)             # FLT_MAX
++    flw  fs3, 12(gp)            # FLT_MIN (smallest normal)
++    flw  fs4, 16(gp)            # smallest subnormal
++    flw  fs5, 20(gp)            # +inf
++    flw  fs6, 24(gp)            # quiet NaN
++    flw  fs7, 28(gp)            # signalling NaN
++    flw  fs8, 32(gp)            # -1.0
++    flw  fs9, 36(gp)            # -0.0
++    fneg.s fs10, fs5            # -inf
++    fneg.s fs11, fs4            # -smallest subnormal
++    la   s3, expected
++
++    # case  0: 0.0 / 0.0 -> canonical NaN, NV
++    fsflags zero                # clear all flags
++    fdiv.s ft0, fs0, fs0
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  1: 1.0 / 0.0 -> +inf, DZ
++    fsflags zero                # clear all flags
++    fdiv.s ft0, fs1, fs0
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  2: FLT_MAX + FLT_MAX -> +inf, OF NX
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs2, fs2
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  3: FLT_MIN * FLT_MIN -> +0, UF NX
++    fsflags zero                # clear all flags
++    fmul.s ft0, fs3, fs3
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  4: min subnormal * 1.0 -> itself, exact
++    fsflags zero                # clear all flags
++    fmul.s ft0, fs4, fs1
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  5: inf - inf -> canonical NaN, NV
++    fsflags zero                # clear all flags
++    fsub.s ft0, fs5, fs5
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  6: qNaN + 1.0 -> canonical NaN, quiet
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs6, fs1
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  7: sNaN + 1.0 -> canonical NaN, NV
++    fsflags zero                # clear all flags
++    fadd.s ft0, fs7, fs1
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  8: sqrt(-1.0) -> canonical NaN, NV
++    fsflags zero                # clear all flags
++    fsqrt.s ft0, fs8
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case  9: fmadd(inf, 0.0, qNaN) -> NaN, NV (RISC-V rule)
++    fsflags zero                # clear all flags
++    fmadd.s ft0, fs5, fs0, fs6
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 10: fmin(qNaN, 1.0) -> 1.0: a NaN never wins
++    fsflags zero                # clear all flags
++    fmin.s ft0, fs6, fs1
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 11: fmin(sNaN, 1.0) -> 1.0, NV
++    fsflags zero                # clear all flags
++    fmin.s ft0, fs7, fs1
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 12: fmin(qNaN, qNaN) -> canonical NaN
++    fsflags zero                # clear all flags
++    fmin.s ft0, fs6, fs6
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 13: fmin(-0.0, +0.0) -> -0.0
++    fsflags zero                # clear all flags
++    fmin.s ft0, fs9, fs0
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 14: fmax(-0.0, +0.0) -> +0.0
++    fsflags zero                # clear all flags
++    fmax.s ft0, fs9, fs0
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 15: feq(qNaN, qNaN) -> 0, quiet compare
++    fsflags zero                # clear all flags
++    feq.s a0, fs6, fs6
++    jal  ra, check
++
++    # case 16: flt(qNaN, 1.0) -> 0, NV
++    fsflags zero                # clear all flags
++    flt.s a0, fs6, fs1
++    jal  ra, check
++
++    # case 17: feq(sNaN, 1.0) -> 0, NV
++    fsflags zero                # clear all flags
++    feq.s a0, fs7, fs1
++    jal  ra, check
++
++    # case 18: fneg(sNaN) -> 0xffa00000: a bit operation
++    fsflags zero                # clear all flags
++    fneg.s ft0, fs7
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 19: fle(1.0, sNaN) -> 0, NV
++    fsflags zero                # clear all flags
++    fle.s a0, fs1, fs7
++    jal  ra, check
++
++    # case 20: feq(-0.0, +0.0) -> 1
++    fsflags zero                # clear all flags
++    feq.s a0, fs9, fs0
++    jal  ra, check
++
++    # case 21: flt(-1.0, 1.0) -> 1
++    fsflags zero                # clear all flags
++    flt.s a0, fs8, fs1
++    jal  ra, check
++
++    # case 22: fmax(1.0, -1.0) -> 1.0
++    fsflags zero                # clear all flags
++    fmax.s ft0, fs1, fs8
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 23: fabs(-1.0) -> 1.0
++    fsflags zero                # clear all flags
++    fabs.s ft0, fs8
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 24: fsgnj(1.0, -0.0) -> -1.0
++    fsflags zero                # clear all flags
++    fsgnj.s ft0, fs1, fs9
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 25: fsgnjx(-1.0, -0.0) -> 1.0
++    fsflags zero                # clear all flags
++    fsgnjx.s ft0, fs8, fs9
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 26: sqrt(-0.0) -> -0.0, exact
++    fsflags zero                # clear all flags
++    fsqrt.s ft0, fs9
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 27: inf * 0.0 -> canonical NaN, NV
++    fsflags zero                # clear all flags
++    fmul.s ft0, fs5, fs0
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # case 28: 1.0 / inf -> +0, exact
++    fsflags zero                # clear all flags
++    fdiv.s ft0, fs1, fs5
++    fmv.x.w a0, ft0
++    jal  ra, check
++
++    # ---- fclass.s: one-hot class of each kind of value ------------------
++    fclass.s t0, fs10           # -inf          -> 1 << 0
++    fclass.s t1, fs8            # -normal       -> 1 << 1
++    fclass.s t2, fs11           # -subnormal    -> 1 << 2
++    fclass.s t3, fs9            # -0            -> 1 << 3
++    fclass.s t4, fs0            # +0            -> 1 << 4
++    fclass.s a2, fs4            # +subnormal    -> 1 << 5
++    fclass.s a3, fs1            # +normal       -> 1 << 6
++    fclass.s a4, fs5            # +inf          -> 1 << 7
++    fclass.s a5, fs7            # signalling NaN-> 1 << 8
++    fclass.s a6, fs6            # quiet NaN     -> 1 << 9
++    fsflags zero                # leave fcsr clean: the cases above were deliberate
++
++    mv   a0, s0
++    addi a7, zero, 1
++    ecall                       # print the number of failed cases: 0
++    addi a7, zero, 10
++    ecall
++
++
++# check: a0 = result bits. Reads the accrued flags, compares both against
++# the next row of the expected table, and records any mismatch:
++#   s0 = number of failed cases, s1 = bitmask of failed cases, s2 = cases run
++check:
++    frflags a1                  # the flags the operation under test raised
++    lw   t5, 0(s3)              # expected result
++    lw   t6, 4(s3)              # expected flags
++    bne  a0, t5, bad
++    bne  a1, t6, bad
++    j    next
++bad:
++    addi s0, s0, 1
++    addi t5, zero, 1
++    sll  t5, t5, s2
++    or   s1, s1, t5
++next:
++    addi s3, s3, 8
++    addi s2, s2, 1
++    ret
++
++.data
++consts:
++    .float 0.0, 1.0
++    .word 0x7f7fffff            # FLT_MAX
++    .word 0x00800000            # FLT_MIN
++    .word 0x00000001            # smallest subnormal
++    .word 0x7f800000            # +inf
++    .word 0x7fc00000            # canonical (quiet) NaN
++    .word 0x7fa00000            # a signalling NaN: no decimal literal denotes one
++    .float -1.0
++    .word 0x80000000            # -0.0
++expected:
++    .word 0x7fc00000, 0x10        #  0: 0.0 / 0.0 -> canonical NaN, NV
++    .word 0x7f800000, 0x08        #  1: 1.0 / 0.0 -> +inf, DZ
++    .word 0x7f800000, 0x05        #  2: FLT_MAX + FLT_MAX -> +inf, OF NX
++    .word 0x00000000, 0x03        #  3: FLT_MIN * FLT_MIN -> +0, UF NX
++    .word 0x00000001, 0x00        #  4: min subnormal * 1.0 -> itself, exact
++    .word 0x7fc00000, 0x10        #  5: inf - inf -> canonical NaN, NV
++    .word 0x7fc00000, 0x00        #  6: qNaN + 1.0 -> canonical NaN, quiet
++    .word 0x7fc00000, 0x10        #  7: sNaN + 1.0 -> canonical NaN, NV
++    .word 0x7fc00000, 0x10        #  8: sqrt(-1.0) -> canonical NaN, NV
++    .word 0x7fc00000, 0x10        #  9: fmadd(inf, 0.0, qNaN) -> NaN, NV (RISC-V rule)
++    .word 0x3f800000, 0x00        # 10: fmin(qNaN, 1.0) -> 1.0: a NaN never wins
++    .word 0x3f800000, 0x10        # 11: fmin(sNaN, 1.0) -> 1.0, NV
++    .word 0x7fc00000, 0x00        # 12: fmin(qNaN, qNaN) -> canonical NaN
++    .word 0x80000000, 0x00        # 13: fmin(-0.0, +0.0) -> -0.0
++    .word 0x00000000, 0x00        # 14: fmax(-0.0, +0.0) -> +0.0
++    .word 0x00000000, 0x00        # 15: feq(qNaN, qNaN) -> 0, quiet compare
++    .word 0x00000000, 0x10        # 16: flt(qNaN, 1.0) -> 0, NV
++    .word 0x00000000, 0x10        # 17: feq(sNaN, 1.0) -> 0, NV
++    .word 0xffa00000, 0x00        # 18: fneg(sNaN) -> 0xffa00000: a bit operation
++    .word 0x00000000, 0x10        # 19: fle(1.0, sNaN) -> 0, NV
++    .word 0x00000001, 0x00        # 20: feq(-0.0, +0.0) -> 1
++    .word 0x00000001, 0x00        # 21: flt(-1.0, 1.0) -> 1
++    .word 0x3f800000, 0x00        # 22: fmax(1.0, -1.0) -> 1.0
++    .word 0x3f800000, 0x00        # 23: fabs(-1.0) -> 1.0
++    .word 0xbf800000, 0x00        # 24: fsgnj(1.0, -0.0) -> -1.0
++    .word 0x3f800000, 0x00        # 25: fsgnjx(-1.0, -0.0) -> 1.0
++    .word 0x80000000, 0x00        # 26: sqrt(-0.0) -> -0.0, exact
++    .word 0x7fc00000, 0x10        # 27: inf * 0.0 -> canonical NaN, NV
++    .word 0x00000000, 0x00        # 28: 1.0 / inf -> +0, exact
+
+--- /dev/null
++++ review_v4/tests/t4_fp_program.s
+--- 
++++ 
+@@ -0,0 +1,80 @@
++# t4_fp_program.s -- three small FP kernels. Each result is scaled by 1000
++# and converted to an integer for printing, so the program prints
++#     12000014141000
++# i.e. 120000 (a dot product of 120), 1414 (Newton's method for sqrt(2),
++# 1.4142135) and 1000 (a Horner evaluation giving 1.0).
++# FP code is dependence-heavy: every instruction of the Newton and Horner
++# chains consumes the previous result, which is why forwarding matters more
++# here than anywhere else.
++# (Lab Sheet 5's own t4_fp_program.s was not part of the handout; this
++# stand-in computes the same three results and prints the same string, but
++# its instruction and cycle counts are its own.)
++
++.text
++.globl main
++main:
++    la   s0, consts
++    flw  fs0, 0(s0)             # 1000.0
++
++    # ---- kernel 1: dot product of two 8-element vectors -> 120.0 --------
++    la   a0, vec_a
++    la   a1, vec_b
++    addi t0, zero, 8
++    fmv.w.x fa0, zero           # acc = 0.0
++dot:
++    flw  ft0, 0(a0)
++    flw  ft1, 0(a1)
++    fmadd.s fa0, ft0, ft1, fa0  # acc += a[i] * b[i]   (load-use on ft1)
++    addi a0, a0, 4
++    addi a1, a1, 4
++    addi t0, t0, -1
++    bne  t0, zero, dot
++    fmul.s ft2, fa0, fs0
++    fcvt.w.s a0, ft2
++    addi a7, zero, 1
++    ecall                       # print 120000
++
++    # ---- kernel 2: Newton's method, x <- 0.5 * (x + 2/x) -> sqrt(2) ----
++    flw  fs1, 4(s0)             # 2.0
++    flw  fs2, 8(s0)             # 0.5
++    fmv.s fa1, fs1              # x0 = 2.0
++    addi t0, zero, 6
++newton:
++    fdiv.s ft0, fs1, fa1        # 2 / x
++    fadd.s ft0, ft0, fa1        # x + 2/x
++    fmul.s fa1, ft0, fs2        # * 0.5
++    addi t0, t0, -1
++    bne  t0, zero, newton
++    fmul.s ft2, fa1, fs0
++    fcvt.w.s a0, ft2
++    addi a7, zero, 1
++    ecall                       # print 1414
++
++    # ---- kernel 3: Horner, p(x) = 2x^3 - 3x^2 + x + 1 at x = 1 -> 1.0 --
++    la   a2, poly
++    flw  fa3, 12(s0)            # x = 1.0
++    flw  fa2, 0(a2)             # acc = leading coefficient
++    addi t0, zero, 3
++horner:
++    addi a2, a2, 4
++    flw  ft0, 0(a2)
++    fmadd.s fa2, fa2, fa3, ft0  # acc = acc * x + c[i]
++    addi t0, t0, -1
++    bne  t0, zero, horner
++    fmul.s ft2, fa2, fs0
++    fcvt.w.s a0, ft2
++    addi a7, zero, 1
++    ecall                       # print 1000
++
++    addi a7, zero, 10
++    ecall
++
++.data
++consts:
++    .float 1000.0, 2.0, 0.5, 1.0
++vec_a:
++    .float 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0
++vec_b:
++    .float 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0
++poly:
++    .float 2.0, -3.0, 1.0, 1.0
+
+--- /dev/null
++++ review_v4/tests/t5_precise_exit.s
+--- 
++++ 
+@@ -0,0 +1,25 @@
++# t5_precise_exit.s -- precise state at exit.
++# The instructions that follow the final ecall are fetched, decoded and even
++# executed in EX before the ecall reaches WB and stops the machine. They must
++# leave no trace: no register write, no memory write, and no fcsr flag --
++# fcsr is written in EX, so the pipeline has to put it back.
++# Prints 7. The oracle ends with fcsr = 0 and the word at `cell` still 7.
++
++.text
++.globl main
++main:
++    la   gp, cell
++    lw   a0, 0(gp)        # a0 = 7
++    addi a7, zero, 1
++    ecall                 # print 7
++    addi a7, zero, 10
++    ecall                 # exit -- nothing below may take effect
++    fdiv.s ft0, ft1, ft1  # 0.0 / 0.0 would raise NV in EX
++    sw   zero, 0(gp)      # would overwrite the 7
++    addi a0, zero, 99     # would change a0
++    fsqrt.s ft2, ft0
++    jal  zero, main
++
++.data
++cell:
++    .word 7
+

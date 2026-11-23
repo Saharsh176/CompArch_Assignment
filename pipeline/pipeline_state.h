@@ -22,6 +22,8 @@ typedef struct {
     uint32_t raw;
     int fault;
     uint32_t pred_next;   /* address IF actually fetched next (the guess) */
+    uint32_t stalls;      /* cycles this instruction was held in ID (committed at WB) */
+    uint32_t load_use;    /* ... of which were load-use stalls */
 } IFID;
 
 /* Stage 2 -> Stage 3 Latch */
@@ -37,6 +39,8 @@ typedef struct {
     uint32_t rs3_val;
     uint32_t sys_a0, sys_a7; /* captured ID operands for the no-hazard test model */
     uint32_t pred_next;   /* guess carried down to EX for comparison */
+    uint32_t stalls;      /* cycles this instruction was held in ID (committed at WB) */
+    uint32_t load_use;    /* ... of which were load-use stalls */
 } IDEX;
 
 /* Stage 3 -> Stage 4 Latch */
@@ -51,9 +55,13 @@ typedef struct {
     uint32_t store_val;
     uint32_t sys_a0, sys_a7;
     uint32_t fault_addr;
+    uint32_t fcsr_after;  /* precise FP status after this instruction's EX stage */
     char fault_msg[128];
     int bkind;            /* Lab 4: 0 none, 1 cond branch, 2 jal, 3 jalr */
     int redir;            /* Lab 4: this instruction caused a redirect */
+    uint32_t stalls;      /* cycles this instruction was held in ID (committed at WB) */
+    uint32_t load_use;    /* ... of which were load-use stalls */
+    uint32_t fwd_ex, fwd_mem; /* forwards this instruction used (committed at WB) */
 } EXMEM;
 
 /* Stage 4 -> Stage 5 Latch */
@@ -67,9 +75,13 @@ typedef struct {
     uint32_t wb_val;
     uint32_t sys_a0, sys_a7;
     uint32_t fault_addr;
+    uint32_t fcsr_after;  /* restore point if this instruction terminates execution */
     char fault_msg[128];
     int bkind;
     int redir;
+    uint32_t stalls;      /* cycles this instruction was held in ID (committed at WB) */
+    uint32_t load_use;    /* ... of which were load-use stalls */
+    uint32_t fwd_ex, fwd_mem; /* forwards this instruction used (committed at WB) */
 } MEMWB;
 
 /* Top-level Pipeline State and Statistics Counters */

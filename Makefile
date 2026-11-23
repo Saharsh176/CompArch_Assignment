@@ -26,7 +26,7 @@ SRCS := \
     pipeline/pipeline.c \
     main.c
 OBJS := $(SRCS:.c=.o)
-TESTS := tests/micro.s tests/forward_priority.s tests/sample1_sum_loop.s tests/sample2_mem_and_branches.s tests/sample3_hazards.s tests/sample4_data_hazards.s tests/load_use_cases.s tests/sample5_addi.s tests/sample6_rv32i_coverage.s tests/sample7_illegal_fault.s tests/sample8_memory_fault.s tests/t1_counted_loop.s tests/t2_nested_loops.s tests/t3_alternating.s tests/t4_calls.s
+TESTS := tests/micro.s tests/forward_priority.s tests/sample1_sum_loop.s tests/sample2_mem_and_branches.s tests/sample3_hazards.s tests/sample4_data_hazards.s tests/load_use_cases.s tests/sample5_addi.s tests/sample6_rv32i_coverage.s tests/sample7_illegal_fault.s tests/sample8_memory_fault.s tests/t1_counted_loop.s tests/t2_nested_loops.s tests/t3_alternating.s tests/t4_calls.s tests/m_ext.s tests/t1_fp_arith.s tests/t2_conversions.s tests/t3_special_values.s tests/t4_fp_program.s tests/t5_precise_exit.s
 
 .PHONY: test-lab4 test-extended all clean run memcheck test test-single test-pipeline verify verify-reference trace
 all: $(BIN)
@@ -117,10 +117,10 @@ verify-reference: $(BIN)
 	check tests/load_use_cases.s --pipeline-forward 'pipeline: mode=forward cycles=28 retired=19 stalls=4 flushes=1 CPI=1.474 fwd_ex=4 fwd_mem=5 load_use=4'
 
 test-lab4: $(BIN)
-	@./check_lab4.sh
+	@bash ./check_lab4.sh
 
 test-extended: $(BIN)
-	@./tests/run_extended_tests.sh
+	@bash ./tests/run_extended_tests.sh
 
 test: test-single test-pipeline verify verify-reference test-lab4
 
